@@ -1,0 +1,115 @@
+import express from 'express';
+import http from 'http';
+import { Server } from 'socket.io';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Load .env relative to backend directory regardless of where process was launched
+dotenv.config({ path: path.join(__dirname, '.env') });
+
+import { connectDB } from './config/db.js';
+import { setupSocketHandlers } from './sockets/socketHandler.js';
+import { seedDatabase } from './scripts/seed.js';
+
+import authRoutes from './routes/authRoutes.js';
+import publicRoutes from './routes/publicRoutes.js';
+import adminRoutes from './routes/adminRoutes.js';
+
+const app = express();
+const server = http.createServer(app);
+
+// Socket.IO configuration with CORS
+const io = new Server(server, {
+  cors: {
+    origin: '*',
+    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
+    credentials: true
+  }
+});
+
+// Setup socket event listeners and store io instance
+setupSocketHandlers(io);
+
+// Standard Middlewares
+app.use(cors({
+  origin: '*',
+  methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
+  allowedHeaders: ['Content-Type', 'Authorization']
+}));
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+// Health Check Endpoint
+app.get('/api/health', (req, res) => {
+  res.status(200).json({
+    status: 'ok',
+    service: 'Zilla Parishad CEO Digital Queue Management API',
+    office: 'ZP Nanded',
+    timestamp: new Date().toISOString()
+  });
+});
+
+// API Routes
+app.use('/api/auth', authRoutes);
+app.use('/api/public', publicRoutes);
+app.use('/api/admin', adminRoutes);
+
+// 404 Handler for undefined API routes
+app.use('/api/*', (req, res) => {
+  res.status(404).json({
+    success: false,
+    message: `API route ${req.originalUrl} not found.`
+  });
+});
+
+// Global Error Handler
+app.use((err, req, res, next) => {
+  console.error('[Unhandled Error]', err);
+  res.status(err.status || 500).json({
+    success: false,
+    message: err.message || 'An internal server error occurred.'
+  });
+});
+
+const PORT = parseInt(process.env.PORT || '5000', 10);
+
+// Listen Error Handler for Port In-Use situations
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`\n=======================================================`);
+    console.error(`[ERROR] Port ${PORT} is already in use by another process!`);
+    console.error(`If a previous backend terminal is running, please close it`);
+    console.error(`or terminate the process holding port ${PORT}.`);
+    console.error(`=======================================================\n`);
+    process.exit(1);
+  } else {
+    console.error('[Server Error]', err);
+    process.exit(1);
+  }
+});
+
+// Connect to MongoDB, seed initial data, and start server
+const startServer = async () => {
+  try {
+    await connectDB();
+    await seedDatabase();
+
+    server.listen(PORT, () => {
+      console.log(`=======================================================`);
+      console.log(`[ZP CEO Queue Backend] Running on http://localhost:${PORT}`);
+      console.log(`[Socket.IO] Real-time gateway active`);
+      console.log(`[Timezone] Asia/Kolkata (IST)`);
+      console.log(`=======================================================`);
+    });
+  } catch (error) {
+    console.error('[Server Start Failure]', error);
+    process.exit(1);
+  }
+};
+
+startServer();
