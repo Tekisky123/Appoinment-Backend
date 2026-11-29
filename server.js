@@ -5,6 +5,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { execSync } from 'child_process';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -78,15 +79,49 @@ app.use((err, req, res, next) => {
 
 const PORT = parseInt(process.env.PORT || '5000', 10);
 
+/**
+ * Automatically detects and terminates any stale/lingering process occupying the target port
+ */
+const freePortIfInUse = (port) => {
+  try {
+    if (process.platform === 'win32') {
+      const output = execSync(`netstat -ano -p tcp | findstr :${port}`, { stdio: ['pipe', 'pipe', 'ignore'] }).toString();
+      const lines = output.trim().split('\n');
+      for (const line of lines) {
+        if (/LISTENING|Listen/i.test(line)) {
+          const parts = line.trim().split(/\s+/);
+          const pid = parts[parts.length - 1];
+          if (pid && pid !== String(process.pid) && pid !== '0') {
+            try {
+              execSync(`taskkill /F /PID ${pid}`, { stdio: 'ignore' });
+              console.log(`[Auto-Port] Released port ${port} by terminating stale process (PID: ${pid})`);
+            } catch (_) {}
+          }
+        }
+      }
+    } else {
+      execSync(`lsof -ti :${port} | xargs kill -9 2>/dev/null || true`, { stdio: 'ignore' });
+    }
+  } catch (_) {
+    // Port is already free
+  }
+};
+
 // Listen Error Handler for Port In-Use situations
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
-    console.error(`\n=======================================================`);
-    console.error(`[ERROR] Port ${PORT} is already in use by another process!`);
-    console.error(`If a previous backend terminal is running, please close it`);
-    console.error(`or terminate the process holding port ${PORT}.`);
-    console.error(`=======================================================\n`);
-    process.exit(1);
+    console.warn(`[Port Collision] Port ${PORT} busy. Attempting automatic release...`);
+    freePortIfInUse(PORT);
+    setTimeout(() => {
+      try {
+        server.listen(PORT, () => {
+          console.log(`[ZP CEO Queue Backend] Running on http://localhost:${PORT}`);
+        });
+      } catch (retryErr) {
+        console.error(`\n[ERROR] Could not automatically bind to port ${PORT}.`);
+        process.exit(1);
+      }
+    }, 800);
   } else {
     console.error('[Server Error]', err);
     process.exit(1);
@@ -96,6 +131,7 @@ server.on('error', (err) => {
 // Connect to MongoDB, seed initial data, and start server
 const startServer = async () => {
   try {
+    freePortIfInUse(PORT);
     await connectDB();
     await seedDatabase();
 
