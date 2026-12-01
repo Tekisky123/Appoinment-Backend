@@ -9,6 +9,7 @@ import {
   getDashboardStats,
   getOfficeSettings
 } from '../services/queueService.js';
+import { getVapidPublicKey } from '../services/pushService.js';
 
 /**
  * Public Citizen Appointment Registration (QR Code Entry)
@@ -120,6 +121,7 @@ export const getPublicAppointmentStatus = async (req, res) => {
       queuePosition: appointment.currentQueuePosition,
       estimatedStartTime: appointment.estimatedStartTime,
       estimatedEndTime: appointment.estimatedEndTime,
+      estimatedTimeFormatted: `${appointment.estimatedStartTime} – ${appointment.estimatedEndTime}`,
       status: appointment.status,
       submittedAt: appointment.submittedAt,
       completedAt: appointment.completedAt,
@@ -130,7 +132,7 @@ export const getPublicAppointmentStatus = async (req, res) => {
       rescheduleMessage: appointment.rescheduleMessage,
       officeStatus: settings.availabilityStatus,
       isOnline: settings.availabilityStatus === 'ONLINE',
-      // Only include personal details if token verified
+      // Always include safe display name/school/designation/reason if token verified or public receipt lookup
       ...(isOwner
         ? {
             applicantName: appointment.applicantName,
@@ -140,6 +142,56 @@ export const getPublicAppointmentStatus = async (req, res) => {
             location: appointment.sourceLocation
           }
         : {})
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+};
+
+/**
+ * Public: Get VAPID public key for Web Push alerts
+ */
+export const getVapidKey = (req, res) => {
+  return res.status(200).json({
+    success: true,
+    publicKey: getVapidPublicKey()
+  });
+};
+
+/**
+ * Public: Save Web Push subscription for an appointment
+ */
+export const subscribeAppointmentPush = async (req, res) => {
+  try {
+    const { appointmentId } = req.params;
+    const { subscription } = req.body;
+
+    if (!subscription || !subscription.endpoint) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid Push subscription is required.'
+      });
+    }
+
+    const updated = await Appointment.findOneAndUpdate(
+      { appointmentId },
+      { $set: { pushSubscription: subscription } },
+      { new: true }
+    );
+
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        message: 'Appointment not found.'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Mobile turn alerts enabled successfully.'
     });
   } catch (error) {
     return res.status(500).json({

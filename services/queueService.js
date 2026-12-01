@@ -14,8 +14,10 @@ import { generateTrackingToken } from '../utils/tokenUtils.js';
 import {
   broadcastToAdmin,
   broadcastQueueUpdated,
-  broadcastAppointmentUpdated
+  broadcastAppointmentUpdated,
+  broadcastTurnArrived
 } from './socketService.js';
+import { sendPushToAppointment } from './pushService.js';
 
 // Concurrency serialization lock for atomic FIFO queue mutations
 let queueLock = Promise.resolve();
@@ -363,6 +365,9 @@ export const completeAppointmentById = async (appointmentId, adminUser = {}, rem
     const updatedQueue = await recalculateActiveQueue(appointment.officeCode, { justAdvancedAt: now });
     const stats = await getDashboardStats(appointment.officeCode);
 
+    // Automatically alert the newly promoted next citizen (Token #1)
+    await notifyFirstInQueueTurn(updatedQueue, true);
+
     broadcastToAdmin('appointment:completed', {
       appointmentId,
       appointment,
@@ -426,6 +431,9 @@ export const rejectAppointmentById = async (appointmentId, adminUser = {}, reaso
     // Recalculate remaining queue with completion timestamp
     const updatedQueue = await recalculateActiveQueue(appointment.officeCode, { justAdvancedAt: now });
     const stats = await getDashboardStats(appointment.officeCode);
+
+    // Automatically alert the newly promoted next citizen (Token #1)
+    await notifyFirstInQueueTurn(updatedQueue, true);
 
     broadcastToAdmin('appointment:rejected', {
       appointmentId,
@@ -517,6 +525,15 @@ export const rescheduleAppointmentById = async (
     const updatedQueue = await recalculateActiveQueue(appointment.officeCode, { justAdvancedAt: now });
     const stats = await getDashboardStats(appointment.officeCode);
 
+    // Send Web Push reschedule notification to the rescheduled citizen's phone
+    await sendPushToAppointment(appointment, {
+      title: 'जिल्हा परिषद नांदेड | भेट उद्यासाठी पुनर्नियोजित',
+      body: `आज आपली भेट होऊ शकली नाही. कृपया ${targetDate} रोजी भेटण्यासाठी यावे. धन्यवाद.`
+    });
+
+    // Automatically alert the newly promoted next citizen (Token #1)
+    await notifyFirstInQueueTurn(updatedQueue, true);
+
     // Broadcast reschedule to Admin and Public client
     broadcastToAdmin('appointment:rescheduled', {
       appointmentId,
@@ -603,5 +620,75 @@ export const extendAppointmentTimeById = async (appointmentId, addMinutes = 5) =
     });
 
     return { appointment, updatedQueue: activeQueue, stats };
+  });
+};
+
+/**
+ * Helper: Notifies Token #1 via Socket.IO + Web Push (for locked screens / closed tabs)
+ * Triggered immediately when admin finishes previous appointment, or by 1-minute cron when turn time arrives.
+ */
+export const notifyFirstInQueueTurn = async (updatedQueue = [], forceTrigger = false) => {
+  try {
+    if (!Array.isArray(updatedQueue) || updatedQueue.length === 0) return;
+    const first = updatedQueue[0];
+    if (!first || !first.appointmentId) return;
+
+    const doc = await Appointment.findOne({ appointmentId: first.appointmentId, status: 'ACTIVE' });
+    if (!doc) return;
+
+    const now = new Date();
+    const nowParts = new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: 'numeric',
+      minute: 'numeric',
+      hour12: false
+    }).formatToParts(now);
+    const h = parseInt(nowParts.find(p => p.type === 'hour')?.value || '0', 10);
+    const m = parseInt(nowParts.find(p => p.type === 'minute')?.value || '0', 10);
+    const currentISTMinutes = h * 60 + m;
+    const startMin = parseTimeToMinutes(first.estimatedStartTime);
+
+    const timeReached = !isNaN(startMin) && currentISTMinutes >= startMin;
+    if (!forceTrigger && !timeReached) return;
+
+    // Prevent duplicate cron alerts within 10 minutes unless forced by admin completion
+    if (!forceTrigger && doc.lastTurnAlertSentAt) {
+      const elapsedMs = now.getTime() - new Date(doc.lastTurnAlertSentAt).getTime();
+      if (elapsedMs < 10 * 60 * 1000) return;
+    }
+
+    const turnData = {
+      appointmentId: doc.appointmentId,
+      queuePosition: 1,
+      estimatedStartTime: first.estimatedStartTime,
+      estimatedEndTime: first.estimatedEndTime,
+      estimatedTimeFormatted: first.estimatedTimeFormatted,
+      message: 'आपला भेट क्रमांक आला आहे! कृपया सीईओ कार्यालयात यावे.'
+    };
+
+    broadcastTurnArrived(doc.appointmentId, turnData);
+
+    await sendPushToAppointment(doc, {
+      title: 'आपला भेट क्रमांक आला आहे! (Your Turn Has Arrived)',
+      body: `${doc.applicantName} (${doc.appointmentId}) — आपली भेटीची वेळ (${first.estimatedStartTime}) आली आहे. कृपया सीईओ कार्यालयात यावे.`
+    });
+
+    doc.lastTurnAlertSentAt = now;
+    await doc.save();
+  } catch (err) {
+    console.error('[Turn Notification Error]', err.message);
+  }
+};
+
+/**
+ * 1-Minute Queue Cron Job:
+ * 1. Recalculates active queue slots & overtime extensions
+ * 2. Sends live turn arrival alert to Token #1 if their scheduled meeting time has arrived
+ */
+export const runOneMinuteQueueCron = async (officeCode = 'zp-ceo-nanded') => {
+  return withQueueLock(async () => {
+    const updatedQueue = await recalculateActiveQueue(officeCode);
+    await notifyFirstInQueueTurn(updatedQueue, false);
+    return updatedQueue;
   });
 };

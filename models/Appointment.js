@@ -163,6 +163,18 @@ const appointmentSchema = new mongoose.Schema(
       type: String,
       default: ''
     },
+    pushSubscription: {
+      endpoint: { type: String, default: '' },
+      expirationTime: { type: mongoose.Schema.Types.Mixed, default: null },
+      keys: {
+        p256dh: { type: String, default: '' },
+        auth: { type: String, default: '' }
+      }
+    },
+    lastTurnAlertSentAt: {
+      type: Date,
+      default: null
+    },
     internalRemarks: [
       {
         text: String,

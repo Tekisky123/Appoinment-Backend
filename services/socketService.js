@@ -35,3 +35,9 @@ export const broadcastAppointmentUpdated = (appointmentId, updateData) => {
     ioInstance.to(`appointment_${appointmentId}`).emit('appointment:timeUpdated', updateData);
   }
 };
+
+export const broadcastTurnArrived = (appointmentId, turnData) => {
+  if (ioInstance) {
+    ioInstance.to(`appointment_${appointmentId}`).emit('appointment:yourTurn', turnData);
+  }
+};
