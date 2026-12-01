@@ -3,10 +3,13 @@ import {
   createAppointment,
   completeAppointmentById,
   rejectAppointmentById,
+  rescheduleAppointmentById,
   recalculateActiveQueue,
+  extendAppointmentTimeById,
   getDashboardStats,
   getOfficeSettings
 } from '../services/queueService.js';
+import { getVapidPublicKey } from '../services/pushService.js';
 
 /**
  * Public Citizen Appointment Registration (QR Code Entry)
@@ -16,6 +19,8 @@ export const submitPublicAppointment = async (req, res) => {
     const {
       applicantName,
       mobileNumber,
+      schoolName,
+      designation,
       reason,
       category,
       details,
@@ -33,6 +38,8 @@ export const submitPublicAppointment = async (req, res) => {
     const result = await createAppointment({
       applicantName,
       mobileNumber,
+      schoolName,
+      designation,
       reason,
       category: category || 'general',
       issueDetails: issueDetails || details || reason,
@@ -55,6 +62,8 @@ export const submitPublicAppointment = async (req, res) => {
         appointmentId: app.appointmentId,
         applicantName: app.applicantName,
         mobileNumber: app.mobileNumber,
+        schoolName: app.schoolName || '',
+        designation: app.designation || '',
         reason: app.reason,
         details: app.issueDetails,
         location: app.sourceLocation,
@@ -112,21 +121,77 @@ export const getPublicAppointmentStatus = async (req, res) => {
       queuePosition: appointment.currentQueuePosition,
       estimatedStartTime: appointment.estimatedStartTime,
       estimatedEndTime: appointment.estimatedEndTime,
+      estimatedTimeFormatted: `${appointment.estimatedStartTime} – ${appointment.estimatedEndTime}`,
       status: appointment.status,
       submittedAt: appointment.submittedAt,
       completedAt: appointment.completedAt,
       rejectedAt: appointment.rejectedAt,
       rejectionReason: appointment.status === 'REJECTED' ? appointment.rejectionReason : undefined,
+      rescheduledAt: appointment.rescheduledAt,
+      rescheduledToDate: appointment.rescheduledToDate,
+      rescheduleMessage: appointment.rescheduleMessage,
       officeStatus: settings.availabilityStatus,
       isOnline: settings.availabilityStatus === 'ONLINE',
-      // Only include personal details if token verified
+      // Always include safe display name/school/designation/reason if token verified or public receipt lookup
       ...(isOwner
         ? {
             applicantName: appointment.applicantName,
+            schoolName: appointment.schoolName || '',
+            designation: appointment.designation || '',
             reason: appointment.reason,
             location: appointment.sourceLocation
           }
         : {})
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+};
+
+/**
+ * Public: Get VAPID public key for Web Push alerts
+ */
+export const getVapidKey = (req, res) => {
+  return res.status(200).json({
+    success: true,
+    publicKey: getVapidPublicKey()
+  });
+};
+
+/**
+ * Public: Save Web Push subscription for an appointment
+ */
+export const subscribeAppointmentPush = async (req, res) => {
+  try {
+    const { appointmentId } = req.params;
+    const { subscription } = req.body;
+
+    if (!subscription || !subscription.endpoint) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid Push subscription is required.'
+      });
+    }
+
+    const updated = await Appointment.findOneAndUpdate(
+      { appointmentId },
+      { $set: { pushSubscription: subscription } },
+      { new: true }
+    );
+
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        message: 'Appointment not found.'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Mobile turn alerts enabled successfully.'
     });
   } catch (error) {
     return res.status(500).json({
@@ -217,6 +282,35 @@ export const rejectAppointment = async (req, res) => {
       message: `Appointment ${id} rejected. Queue recalculated.`,
       appointment: result.appointment,
       activeQueue: result.updatedQueue
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message
+    });
+  }
+};
+
+/**
+ * Admin: Reschedule Appointment / Come Tomorrow
+ */
+export const rescheduleAppointment = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { rescheduledToDate, rescheduleMessage, remarks } = req.body;
+
+    const result = await rescheduleAppointmentById(id, req.user, {
+      rescheduledToDate,
+      rescheduleMessage,
+      remarks
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Appointment ${id} rescheduled. User notified and queue recalculated.`,
+      appointment: result.appointment,
+      activeQueue: result.updatedQueue,
+      stats: result.stats
     });
   } catch (error) {
     return res.status(error.statusCode || 500).json({
@@ -355,6 +449,8 @@ export const getAppointmentById = async (req, res) => {
         appointmentId: appointment.appointmentId,
         applicantName: appointment.applicantName,
         mobileNumber: appointment.mobileNumber,
+        schoolName: appointment.schoolName || '',
+        designation: appointment.designation || '',
         reason: appointment.reason,
         details: appointment.issueDetails,
         location: appointment.sourceLocation,
@@ -366,12 +462,41 @@ export const getAppointmentById = async (req, res) => {
         submittedAt: appointment.submittedAt,
         completedAt: appointment.completedAt,
         rejectedAt: appointment.rejectedAt,
+        rescheduledAt: appointment.rescheduledAt,
+        rescheduledBy: appointment.rescheduledBy || '',
+        rescheduledToDate: appointment.rescheduledToDate || '',
+        rescheduleMessage: appointment.rescheduleMessage || '',
         status: appointment.status,
         internalRemarks: appointment.internalRemarks
       }
     });
   } catch (error) {
     return res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+};
+
+/**
+ * Admin: Extend/Increase Appointment Time by +5 minutes
+ */
+export const extendAppointmentTime = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { minutes = 5 } = req.body;
+
+    const result = await extendAppointmentTimeById(id, Number(minutes) || 5);
+
+    return res.status(200).json({
+      success: true,
+      message: `Appointment ${id} time extended by ${minutes} minutes.`,
+      appointment: result.appointment,
+      activeQueue: result.updatedQueue,
+      stats: result.stats
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
       success: false,
       message: error.message
     });

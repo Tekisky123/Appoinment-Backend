@@ -11,7 +11,9 @@ import {
   getAppointmentById,
   completeAppointment,
   rejectAppointment,
+  rescheduleAppointment,
   addAppointmentRemarks,
+  extendAppointmentTime,
   getDashboardOverview
 } from '../controllers/appointmentController.js';
 import { getHistory, getHistoryById } from '../controllers/historyController.js';
@@ -40,7 +42,9 @@ router.get('/appointments/:id', getAppointmentById);
 // Appointment Actions (FIFO Transition)
 router.patch('/appointments/:id/complete', completeAppointment);
 router.patch('/appointments/:id/reject', rejectAppointment);
+router.patch('/appointments/:id/reschedule', rescheduleAppointment);
 router.patch('/appointments/:id/remarks', addAppointmentRemarks);
+router.patch('/appointments/:id/extend-time', extendAppointmentTime);
 
 // Appointment History
 router.get('/history', getHistory);

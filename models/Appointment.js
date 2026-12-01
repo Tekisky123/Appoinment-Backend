@@ -32,6 +32,16 @@ const appointmentSchema = new mongoose.Schema(
       trim: true,
       index: true
     },
+    schoolName: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    designation: {
+      type: String,
+      default: '',
+      trim: true
+    },
     reason: {
       type: String,
       required: true,
@@ -91,6 +101,14 @@ const appointmentSchema = new mongoose.Schema(
       type: Number,
       default: null
     },
+    bookingTime: {
+      type: String,
+      default: ''
+    },
+    appointmentTime: {
+      type: String,
+      default: ''
+    },
     estimatedStartTime: {
       type: String,
       default: ''
@@ -99,9 +117,13 @@ const appointmentSchema = new mongoose.Schema(
       type: String,
       default: ''
     },
+    extraExtensionMinutes: {
+      type: Number,
+      default: 0
+    },
     status: {
       type: String,
-      enum: ['ACTIVE', 'COMPLETED', 'REJECTED'],
+      enum: ['ACTIVE', 'COMPLETED', 'REJECTED', 'RESCHEDULED'],
       default: 'ACTIVE',
       index: true
     },
@@ -125,6 +147,33 @@ const appointmentSchema = new mongoose.Schema(
     rejectionReason: {
       type: String,
       default: ''
+    },
+    rescheduledAt: {
+      type: Date
+    },
+    rescheduledBy: {
+      type: String,
+      default: ''
+    },
+    rescheduledToDate: {
+      type: String,
+      default: ''
+    },
+    rescheduleMessage: {
+      type: String,
+      default: ''
+    },
+    pushSubscription: {
+      endpoint: { type: String, default: '' },
+      expirationTime: { type: mongoose.Schema.Types.Mixed, default: null },
+      keys: {
+        p256dh: { type: String, default: '' },
+        auth: { type: String, default: '' }
+      }
+    },
+    lastTurnAlertSentAt: {
+      type: Date,
+      default: null
     },
     internalRemarks: [
       {

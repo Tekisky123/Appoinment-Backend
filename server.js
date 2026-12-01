@@ -16,6 +16,7 @@ dotenv.config({ path: path.join(__dirname, '.env') });
 import { connectDB } from './config/db.js';
 import { setupSocketHandlers } from './sockets/socketHandler.js';
 import { seedDatabase } from './scripts/seed.js';
+import { runOneMinuteQueueCron } from './services/queueService.js';
 
 import authRoutes from './routes/authRoutes.js';
 import publicRoutes from './routes/publicRoutes.js';
@@ -141,6 +142,11 @@ const startServer = async () => {
       console.log(`[Socket.IO] Real-time gateway active`);
       console.log(`[Timezone] Asia/Kolkata (IST)`);
       console.log(`=======================================================`);
+
+      // 1-Minute Cron Job: Keeps FIFO queue synchronized, extends overtime slots, and sends turn arrival alerts
+      setInterval(() => {
+        runOneMinuteQueueCron('zp-ceo-nanded').catch(() => {});
+      }, 60000);
     });
   } catch (error) {
     console.error('[Server Start Failure]', error);
