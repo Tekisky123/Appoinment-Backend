@@ -20,6 +20,14 @@ const appointmentHistorySchema = new mongoose.Schema(
       type: String,
       required: true
     },
+    schoolName: {
+      type: String,
+      default: ''
+    },
+    designation: {
+      type: String,
+      default: ''
+    },
     reason: {
       type: String,
       required: true
@@ -35,7 +43,7 @@ const appointmentHistorySchema = new mongoose.Schema(
     newStatus: {
       type: String,
       required: true,
-      enum: ['COMPLETED', 'REJECTED']
+      enum: ['COMPLETED', 'REJECTED', 'RESCHEDULED']
     },
     originalQueuePosition: {
       type: Number
@@ -53,6 +61,14 @@ const appointmentHistorySchema = new mongoose.Schema(
       default: ''
     },
     rejectionReason: {
+      type: String,
+      default: ''
+    },
+    rescheduledToDate: {
+      type: String,
+      default: ''
+    },
+    rescheduleMessage: {
       type: String,
       default: ''
     },

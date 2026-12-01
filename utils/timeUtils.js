@@ -17,10 +17,87 @@ export const getTodayDateIST = () => {
 };
 
 /**
+ * Formats any Date or ISO string into 12-hour IST time e.g. "03:25 PM"
+ */
+export const formatTimeIST = (date = new Date()) => {
+  const d = date instanceof Date ? date : new Date(date);
+  if (isNaN(d.getTime())) return '03:00 PM';
+
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: TIMEZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  }).format(d);
+};
+
+/**
+ * Calculates start and end time window based on actual arrival time plus 5-minute buffer.
+ * Gives the citizen a 5-minute transit window from registration to the CEO cabin.
+ * E.g. Citizen arrives at 3:20 PM -> slot is 03:25 PM – 03:45 PM.
+ *
+ * @param {Date|string} date - Original booking Date or ISO string
+ * @param {number} durationMinutes - Duration per appointment (default: 20 mins)
+ * @param {number} bufferMinutes - Grace buffer from arrival (default: 5 mins)
+ */
+export const formatTimeRangeFromDate = (date = new Date(), durationMinutes = 20, bufferMinutes = 5) => {
+  const start = date instanceof Date ? date : new Date(date);
+  const validStart = isNaN(start.getTime()) ? new Date() : start;
+
+  // Add 5-minute buffer from current arrival/booking time!
+  const bufferedStart = new Date(validStart.getTime() + bufferMinutes * 60000);
+  const end = new Date(bufferedStart.getTime() + durationMinutes * 60000);
+
+  const startTime = formatTimeIST(bufferedStart);
+  const endTime = formatTimeIST(end);
+
+  return {
+    startTime,
+    endTime,
+    estimatedWindow: `${startTime} – ${endTime}`
+  };
+};
+
+/**
+ * Extends or shifts an appointment slot by specified minutes (default +5 minutes).
+ */
+export const extendSlotTimeByMinutes = (startTimeStr, endTimeStr, extendMinutes = 5, durationMinutes = 20) => {
+  const startMin = parseTimeToMinutes(startTimeStr) + extendMinutes;
+  let endMin = parseTimeToMinutes(endTimeStr);
+
+  if (isNaN(endMin) || endMin <= startMin) {
+    endMin = startMin + durationMinutes;
+  } else {
+    endMin += extendMinutes;
+  }
+
+  const startTime = formatMinutesTo12h(startMin);
+  const endTime = formatMinutesTo12h(endMin);
+
+  return {
+    startTime,
+    endTime,
+    estimatedWindow: `${startTime} – ${endTime}`
+  };
+};
+
+/**
+ * Returns current real-time dynamic date & time in IST
+ */
+export const getCurrentDateTimeIST = () => {
+  const now = new Date();
+  return {
+    iso: now.toISOString(),
+    date: getTodayDateIST(),
+    time: formatTimeIST(now)
+  };
+};
+
+/**
  * Parses time string like "14:00" or "02:00 PM" into minutes from midnight
  */
 export const parseTimeToMinutes = (timeStr) => {
-  if (!timeStr) return 14 * 60; // Default 2:00 PM (840 minutes)
+  if (!timeStr) return 15 * 60; // Default 3:00 PM (900 minutes)
 
   if (timeStr.includes(':')) {
     const parts = timeStr.trim().split(/[:\s]/);
@@ -33,11 +110,11 @@ export const parseTimeToMinutes = (timeStr) => {
 
     return hours * 60 + minutes;
   }
-  return 14 * 60;
+  return 15 * 60;
 };
 
 /**
- * Formats minutes from midnight into 12-hour format e.g. "02:20 PM"
+ * Formats minutes from midnight into 12-hour format e.g. "03:25 PM"
  */
 export const formatMinutesTo12h = (totalMinutes) => {
   let normalized = Math.max(0, totalMinutes);
@@ -55,7 +132,7 @@ export const formatMinutesTo12h = (totalMinutes) => {
 };
 
 /**
- * Calculates start and end time window for a given queue position (1-based)
+ * Legacy slot calculator - kept for compatibility
  */
 export const calculateSlotTimes = (position, openingTimeStr = '14:00', durationMinutes = 20) => {
   const baseMinutes = parseTimeToMinutes(openingTimeStr);

@@ -16,6 +16,7 @@ dotenv.config({ path: path.join(__dirname, '.env') });
 import { connectDB } from './config/db.js';
 import { setupSocketHandlers } from './sockets/socketHandler.js';
 import { seedDatabase } from './scripts/seed.js';
+import { recalculateActiveQueue } from './services/queueService.js';
 
 import authRoutes from './routes/authRoutes.js';
 import publicRoutes from './routes/publicRoutes.js';
@@ -141,6 +142,11 @@ const startServer = async () => {
       console.log(`[Socket.IO] Real-time gateway active`);
       console.log(`[Timezone] Asia/Kolkata (IST)`);
       console.log(`=======================================================`);
+
+      // Periodic queue timer: automatically adds +5 min buffer if currently serving token reaches slot end time
+      setInterval(() => {
+        recalculateActiveQueue('zp-ceo-nanded').catch(() => {});
+      }, 30000);
     });
   } catch (error) {
     console.error('[Server Start Failure]', error);

@@ -8,7 +8,7 @@ export const getHistory = async (req, res) => {
 
     const query = {
       officeCode,
-      status: { $in: ['COMPLETED', 'REJECTED'] }
+      status: { $in: ['COMPLETED', 'REJECTED', 'RESCHEDULED'] }
     };
 
     if (status && status !== 'ALL') {
@@ -21,6 +21,8 @@ export const getHistory = async (req, res) => {
         { appointmentId: searchRegex },
         { applicantName: searchRegex },
         { mobileNumber: searchRegex },
+        { schoolName: searchRegex },
+        { designation: searchRegex },
         { sourceLocation: searchRegex }
       ];
     }
@@ -44,16 +46,25 @@ export const getHistory = async (req, res) => {
       appointmentId: app.appointmentId,
       applicantName: app.applicantName,
       mobileNumber: app.mobileNumber,
+      schoolName: app.schoolName || '',
+      designation: app.designation || '',
       reason: app.reason,
       details: app.issueDetails,
       location: app.sourceLocation,
       taluka: app.taluka,
       originalQueuePosition: app.originalQueuePosition,
       status: app.status,
+      bookingTime: app.bookingTime || '',
+      appointmentTime: app.appointmentTime || app.bookingTime || '',
       submittedAt: app.submittedAt,
+      createdAt: app.createdAt || app.submittedAt,
       completedAt: app.completedAt,
       rejectedAt: app.rejectedAt,
       rejectionReason: app.rejectionReason,
+      rescheduledAt: app.rescheduledAt,
+      rescheduledBy: app.rescheduledBy || '',
+      rescheduledToDate: app.rescheduledToDate || '',
+      rescheduleMessage: app.rescheduleMessage || '',
       internalRemarks: app.internalRemarks
     }));
 

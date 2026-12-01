@@ -11,16 +11,15 @@ export const getIO = () => {
 // Real-time broadcast helpers
 export const broadcastToAdmin = (event, data) => {
   if (ioInstance) {
+    // Broadcast cleanly once to the dedicated admin room
     ioInstance.to('admin_room').emit(event, data);
-    // Also emit globally for any connected admin tab
-    ioInstance.emit(event, data);
   }
 };
 
 export const broadcastOfficeStatus = (officeStatusData) => {
   if (ioInstance) {
+    // Broadcast single canonical event to all clients
     ioInstance.emit('office:statusUpdated', officeStatusData);
-    ioInstance.emit('office:availabilityUpdated', officeStatusData);
   }
 };
 
