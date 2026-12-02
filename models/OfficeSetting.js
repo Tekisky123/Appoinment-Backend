@@ -30,7 +30,7 @@ const officeSettingSchema = new mongoose.Schema(
     },
     appointmentDurationMinutes: {
       type: Number,
-      default: 20,
+      default: 15,
       min: 5,
       max: 60
     },

@@ -47,7 +47,7 @@ export const seedDatabase = async () => {
         officeName: 'Zilla Parishad Nanded - CEO Office',
         officeNameMr: 'जिल्हा परिषद नांदेड - मुख्य कार्यकारी अधिकारी कार्यालय',
         availabilityStatus: 'ONLINE',
-        appointmentDurationMinutes: 20,
+        appointmentDurationMinutes: 15,
         openingTime: '14:00',
         closingTime: '17:30',
         timezone: 'Asia/Kolkata',

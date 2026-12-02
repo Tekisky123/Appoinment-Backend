@@ -86,6 +86,15 @@ const appointmentSchema = new mongoose.Schema(
       type: Boolean,
       default: false
     },
+    clientRequestId: {
+      type: String,
+      default: '',
+      index: true
+    },
+    servingStartedAt: {
+      type: Date,
+      default: null
+    },
     queueDate: {
       type: String,
       required: true,
@@ -200,5 +209,6 @@ const appointmentSchema = new mongoose.Schema(
 
 appointmentSchema.index({ officeCode: 1, queueDate: 1, status: 1, queueSequence: 1 });
 appointmentSchema.index({ officeCode: 1, currentQueuePosition: 1 });
+appointmentSchema.index({ officeCode: 1, clientRequestId: 1 });
 
 export const Appointment = mongoose.model('Appointment', appointmentSchema);

@@ -254,14 +254,17 @@ export const ensureDailyRolloverIfNeeded = async (officeCode = 'zp-ceo-nanded') 
     lastLazyRolloverByOffice.set(officeCode, todayIST);
   }
 
-  // Also run lightweight 45s-throttled queue overtime & turn-alert tick on serverless requests
+  // Also run lightweight 45s-throttled queue overtime & turn-alert tick only if active appointments exist
   const lastTick = lastQueueTickByOffice.get(officeCode) || 0;
   if (Date.now() - lastTick >= 45 * 1000) {
     lastQueueTickByOffice.set(officeCode, Date.now());
-    await withQueueLock(async () => {
-      const updatedQueue = await recalculateActiveQueue(officeCode);
-      await notifyFirstInQueueTurn(updatedQueue, false);
-    }).catch(() => {});
+    const hasActive = await Appointment.exists({ officeCode, status: 'ACTIVE' });
+    if (hasActive) {
+      await withQueueLock(async () => {
+        const updatedQueue = await recalculateActiveQueue(officeCode);
+        await notifyFirstInQueueTurn(updatedQueue, false);
+      }).catch(() => {});
+    }
   }
 
   return null;

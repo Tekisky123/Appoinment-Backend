@@ -44,8 +44,10 @@ export const getHistory = async (req, res) => {
     }
 
     const historyItems = await Appointment.find(query)
+      .select('-pushSubscription')
       .sort({ updatedAt: -1, submittedAt: -1 })
-      .limit(Math.min(500, Number(limit) || 150));
+      .limit(Math.min(500, Number(limit) || 150))
+      .lean();
 
     const formatted = historyItems.map(formatAppointmentDTO);
 

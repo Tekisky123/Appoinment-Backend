@@ -5,6 +5,7 @@ import {
   rejectAppointmentById,
   rescheduleAppointmentById,
   extendAppointmentTimeById,
+  computeQueueWaitInfo,
   getDashboardStats,
   getOfficeSettings,
   formatAppointmentDTO
@@ -34,7 +35,8 @@ export const submitPublicAppointment = async (req, res) => {
       preferredDate,
       submissionLanguage,
       officeCode,
-      pushSubscription
+      pushSubscription,
+      clientRequestId
     } = req.body;
 
     const targetOffice = officeCode || 'zp-ceo-nanded';
@@ -55,7 +57,8 @@ export const submitPublicAppointment = async (req, res) => {
       preferredDate,
       submissionLanguage: submissionLanguage || 'mr',
       officeCode: targetOffice,
-      pushSubscription: pushSubscription || null
+      pushSubscription: pushSubscription || null,
+      clientRequestId: clientRequestId || ''
     });
 
     return res.status(201).json({
@@ -149,7 +152,7 @@ export const getPublicAppointmentStatus = async (req, res) => {
     const appointmentId = String(req.params.appointmentId || '').trim().toUpperCase();
     const { token } = req.query;
 
-    const appointment = await Appointment.findOne({ appointmentId });
+    const appointment = await Appointment.findOne({ appointmentId }).lean();
     if (!appointment) {
       return res.status(404).json({
         success: false,
@@ -158,19 +161,34 @@ export const getPublicAppointmentStatus = async (req, res) => {
     }
 
     await ensureDailyRolloverIfNeeded(appointment.officeCode);
-    const target = (await Appointment.findOne({ appointmentId })) || appointment;
+    const target = (await Appointment.findOne({ appointmentId }).lean()) || appointment;
 
-    const settings = await getOfficeSettings(target.officeCode);
-    const totalActiveInQueue = await Appointment.countDocuments({
-      officeCode: target.officeCode,
-      status: 'ACTIVE'
-    });
+    const [settings, totalActiveInQueue, token1Doc] = await Promise.all([
+      getOfficeSettings(target.officeCode),
+      Appointment.countDocuments({ officeCode: target.officeCode, status: 'ACTIVE' }),
+      Appointment.findOne({ officeCode: target.officeCode, status: 'ACTIVE' })
+        .sort({ queueDate: 1, queueSequence: 1, submittedAt: 1, createdAt: 1 })
+        .select('servingStartedAt submittedAt createdAt')
+        .lean()
+    ]);
+
+    const now = new Date();
+    const slotDurationMinutes = Number(settings.appointmentDurationMinutes) || 15;
+    const servingStartedAt = token1Doc
+      ? token1Doc.servingStartedAt || token1Doc.submittedAt || token1Doc.createdAt || now
+      : null;
+
+    const waitInfo =
+      target.status === 'ACTIVE'
+        ? computeQueueWaitInfo(
+            target.currentQueuePosition,
+            servingStartedAt,
+            slotDurationMinutes,
+            now
+          )
+        : { waitSeconds: 0, sessionRemainingSeconds: 0, overtimeMinutes: 0 };
 
     const isOwner = Boolean(token && token === target.trackingToken);
-    const estimatedTimeFormatted =
-      target.estimatedStartTime && target.estimatedEndTime
-        ? `${target.estimatedStartTime} – ${target.estimatedEndTime}`
-        : target.appointmentTime || '';
 
     return res.status(200).json({
       success: true,
@@ -179,11 +197,12 @@ export const getPublicAppointmentStatus = async (req, res) => {
       queuePosition: target.currentQueuePosition,
       currentQueuePosition: target.currentQueuePosition,
       originalQueuePosition: target.originalQueuePosition,
-      bookingTime: target.bookingTime || '',
-      appointmentTime: target.appointmentTime || estimatedTimeFormatted,
-      estimatedStartTime: target.estimatedStartTime,
-      estimatedEndTime: target.estimatedEndTime,
-      estimatedTimeFormatted,
+      slotDurationMinutes,
+      servingStartedAt: servingStartedAt ? new Date(servingStartedAt).toISOString() : null,
+      waitSeconds: waitInfo.waitSeconds,
+      sessionRemainingSeconds: waitInfo.sessionRemainingSeconds,
+      overtimeMinutes: waitInfo.overtimeMinutes,
+      serverTime: now.toISOString(),
       status: target.status,
       reason: target.reason,
       location: target.sourceLocation,
@@ -286,12 +305,16 @@ export const getActiveQueueAppointments = async (req, res) => {
     const officeCode = req.query.officeCode || 'zp-ceo-nanded';
     await ensureDailyRolloverIfNeeded(officeCode);
 
-    const activeQueue = await Appointment.find({
-      officeCode,
-      status: 'ACTIVE'
-    }).sort({ queueDate: 1, queueSequence: 1, submittedAt: 1 });
-
-    const stats = await getDashboardStats(officeCode);
+    const [activeQueue, stats] = await Promise.all([
+      Appointment.find({
+        officeCode,
+        status: 'ACTIVE'
+      })
+        .select('-pushSubscription')
+        .sort({ queueDate: 1, queueSequence: 1, submittedAt: 1 })
+        .lean(),
+      getDashboardStats(officeCode)
+    ]);
 
     return res.status(200).json({
       success: true,
@@ -464,11 +487,17 @@ export const getDashboardOverview = async (req, res) => {
     const officeCode = req.query.officeCode || 'zp-ceo-nanded';
     await ensureDailyRolloverIfNeeded(officeCode);
 
-    const stats = await getDashboardStats(officeCode);
-    const activeQueue = await Appointment.find({
-      officeCode,
-      status: 'ACTIVE'
-    }).sort({ queueDate: 1, queueSequence: 1, submittedAt: 1 });
+    const [stats, activeQueue] = await Promise.all([
+      getDashboardStats(officeCode),
+      Appointment.find({
+        officeCode,
+        status: 'ACTIVE'
+      })
+        .select('-pushSubscription')
+        .sort({ queueDate: 1, queueSequence: 1, submittedAt: 1 })
+        .limit(2)
+        .lean()
+    ]);
 
     const currentServing = activeQueue.length > 0 ? formatAppointmentDTO(activeQueue[0]) : null;
     const nextUp = activeQueue.length > 1 ? formatAppointmentDTO(activeQueue[1]) : null;

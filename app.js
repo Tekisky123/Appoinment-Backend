@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import compression from 'compression';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -19,6 +20,15 @@ const app = express();
 
 // Trust Vercel / reverse proxy headers for accurate IP rate limiting
 app.set('trust proxy', 1);
+
+// Gzip/Deflate compression for fast API payloads
+app.use(compression({ threshold: 512 }));
+
+// Prevent stale caching of live queue & office status API responses
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  next();
+});
 
 // Standard Middlewares
 app.use(

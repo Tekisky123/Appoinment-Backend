@@ -13,11 +13,13 @@ export const getPublicOfficeStatus = async (req, res) => {
     const officeCode = req.query.officeCode || 'zp-ceo-nanded';
     await ensureDailyRolloverIfNeeded(officeCode);
 
-    const settings = await getOfficeSettings(officeCode);
-    const activeCount = await Appointment.countDocuments({
-      officeCode,
-      status: 'ACTIVE'
-    });
+    const [settings, activeCount] = await Promise.all([
+      getOfficeSettings(officeCode),
+      Appointment.countDocuments({
+        officeCode,
+        status: 'ACTIVE'
+      })
+    ]);
 
     return res.status(200).json({
       success: true,
@@ -49,8 +51,10 @@ export const getAdminOfficeStatus = async (req, res) => {
     const officeCode = req.query.officeCode || 'zp-ceo-nanded';
     await ensureDailyRolloverIfNeeded(officeCode);
 
-    const settings = await getOfficeSettings(officeCode);
-    const stats = await getDashboardStats(officeCode);
+    const [settings, stats] = await Promise.all([
+      getOfficeSettings(officeCode),
+      getDashboardStats(officeCode)
+    ]);
 
     return res.status(200).json({
       success: true,
