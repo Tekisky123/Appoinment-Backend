@@ -8,7 +8,7 @@ const configureWebPush = () => {
   const privateKey = process.env.VAPID_PRIVATE_KEY;
   const subject = process.env.VAPID_SUBJECT || 'mailto:ceo@zpnanded.gov.in';
 
-  if (publicKey && privateKey) {
+  if (publicKey && privateKey && typeof webpush?.setVapidDetails === 'function') {
     webpush.setVapidDetails(subject, publicKey, privateKey);
     isConfigured = true;
     return true;
@@ -21,7 +21,7 @@ export const getVapidPublicKey = () => {
 };
 
 /**
- * Sends a Web Push notification to an appointment's subscribed device (wakes lock screen / closed tab)
+ * Sends a Web Push notification to an appointment's subscribed device
  */
 export const sendPushToAppointment = async (appointment, payload = {}) => {
   try {
@@ -52,7 +52,6 @@ export const sendPushToAppointment = async (appointment, payload = {}) => {
 
     return { sent: true };
   } catch (error) {
-    // 410 Gone or 404 Not Found means subscription expired on browser
     if (error.statusCode === 410 || error.statusCode === 404) {
       console.warn(`[WebPush] Subscription expired for ${appointment?.appointmentId}`);
     } else {

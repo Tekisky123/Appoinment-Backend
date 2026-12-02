@@ -4,11 +4,12 @@ import {
   completeAppointmentById,
   rejectAppointmentById,
   rescheduleAppointmentById,
-  recalculateActiveQueue,
   extendAppointmentTimeById,
   getDashboardStats,
-  getOfficeSettings
+  getOfficeSettings,
+  formatAppointmentDTO
 } from '../services/queueService.js';
+import { ensureDailyRolloverIfNeeded } from '../services/cronService.js';
 import { getVapidPublicKey } from '../services/pushService.js';
 
 /**
@@ -35,6 +36,9 @@ export const submitPublicAppointment = async (req, res) => {
       officeCode
     } = req.body;
 
+    const targetOffice = officeCode || 'zp-ceo-nanded';
+    await ensureDailyRolloverIfNeeded(targetOffice);
+
     const result = await createAppointment({
       applicantName,
       mobileNumber,
@@ -49,32 +53,13 @@ export const submitPublicAppointment = async (req, res) => {
       village,
       preferredDate,
       submissionLanguage: submissionLanguage || 'mr',
-      officeCode: officeCode || 'zp-ceo-nanded'
+      officeCode: targetOffice
     });
-
-    const app = result.appointment;
 
     return res.status(201).json({
       success: true,
       message: 'Appointment request registered successfully.',
-      appointment: {
-        id: app.appointmentId,
-        appointmentId: app.appointmentId,
-        applicantName: app.applicantName,
-        mobileNumber: app.mobileNumber,
-        schoolName: app.schoolName || '',
-        designation: app.designation || '',
-        reason: app.reason,
-        details: app.issueDetails,
-        location: app.sourceLocation,
-        taluka: app.taluka,
-        queuePosition: app.currentQueuePosition,
-        estimatedStartTime: app.estimatedStartTime,
-        estimatedEndTime: app.estimatedEndTime,
-        estimatedTimeFormatted: `${app.estimatedStartTime} – ${app.estimatedEndTime}`,
-        submittedAt: app.submittedAt,
-        status: app.status
-      },
+      appointment: result.appointment,
       trackingToken: result.trackingToken
     });
   } catch (error) {
@@ -83,6 +68,14 @@ export const submitPublicAppointment = async (req, res) => {
         success: false,
         code: 'OFFICE_OFFLINE',
         message: 'The CEO Office is currently not accepting new appointments. Please try again later.'
+      });
+    }
+
+    if (error.code === 'QUEUE_FULL') {
+      return res.status(429).json({
+        success: false,
+        code: 'QUEUE_FULL',
+        message: error.message
       });
     }
 
@@ -95,11 +88,63 @@ export const submitPublicAppointment = async (req, res) => {
 };
 
 /**
+ * Admin: Register Walk-In Citizen Appointment directly from Queue Desk
+ */
+export const createAdminWalkInAppointment = async (req, res) => {
+  try {
+    const {
+      applicantName,
+      mobileNumber,
+      schoolName,
+      designation,
+      reason,
+      category,
+      details,
+      issueDetails,
+      sourceLocation,
+      location,
+      taluka,
+      officeCode
+    } = req.body;
+
+    const targetOffice = officeCode || 'zp-ceo-nanded';
+    await ensureDailyRolloverIfNeeded(targetOffice);
+
+    const result = await createAppointment({
+      applicantName,
+      mobileNumber,
+      schoolName,
+      designation,
+      reason,
+      category: category || 'general',
+      issueDetails: issueDetails || details || reason,
+      sourceLocation: sourceLocation || location || 'Nanded',
+      taluka: taluka || 'Nanded',
+      submissionLanguage: 'mr',
+      officeCode: targetOffice,
+      isWalkIn: true,
+      allowWhenOffline: true
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: `Walk-in appointment ${result.appointment.appointmentId} registered.`,
+      appointment: result.appointment
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || 'Failed to register walk-in appointment.'
+    });
+  }
+};
+
+/**
  * Public Citizen Status Lookup (Safe & Private)
  */
 export const getPublicAppointmentStatus = async (req, res) => {
   try {
-    const { appointmentId } = req.params;
+    const appointmentId = String(req.params.appointmentId || '').trim().toUpperCase();
     const { token } = req.query;
 
     const appointment = await Appointment.findOne({ appointmentId });
@@ -110,36 +155,58 @@ export const getPublicAppointmentStatus = async (req, res) => {
       });
     }
 
-    // Optional token check: if token provided and matches, return full applicant confirmation,
-    // otherwise return status & queue position only
-    const isOwner = token && token === appointment.trackingToken;
-    const settings = await getOfficeSettings(appointment.officeCode);
+    await ensureDailyRolloverIfNeeded(appointment.officeCode);
+    const target = (await Appointment.findOne({ appointmentId })) || appointment;
+
+    const settings = await getOfficeSettings(target.officeCode);
+    const totalActiveInQueue = await Appointment.countDocuments({
+      officeCode: target.officeCode,
+      status: 'ACTIVE'
+    });
+
+    const isOwner = Boolean(token && token === target.trackingToken);
+    const estimatedTimeFormatted =
+      target.estimatedStartTime && target.estimatedEndTime
+        ? `${target.estimatedStartTime} – ${target.estimatedEndTime}`
+        : target.appointmentTime || '';
 
     return res.status(200).json({
       success: true,
-      appointmentId: appointment.appointmentId,
-      queuePosition: appointment.currentQueuePosition,
-      estimatedStartTime: appointment.estimatedStartTime,
-      estimatedEndTime: appointment.estimatedEndTime,
-      estimatedTimeFormatted: `${appointment.estimatedStartTime} – ${appointment.estimatedEndTime}`,
-      status: appointment.status,
-      submittedAt: appointment.submittedAt,
-      completedAt: appointment.completedAt,
-      rejectedAt: appointment.rejectedAt,
-      rejectionReason: appointment.status === 'REJECTED' ? appointment.rejectionReason : undefined,
-      rescheduledAt: appointment.rescheduledAt,
-      rescheduledToDate: appointment.rescheduledToDate,
-      rescheduleMessage: appointment.rescheduleMessage,
+      id: target.appointmentId,
+      appointmentId: target.appointmentId,
+      queuePosition: target.currentQueuePosition,
+      currentQueuePosition: target.currentQueuePosition,
+      originalQueuePosition: target.originalQueuePosition,
+      bookingTime: target.bookingTime || '',
+      appointmentTime: target.appointmentTime || estimatedTimeFormatted,
+      estimatedStartTime: target.estimatedStartTime,
+      estimatedEndTime: target.estimatedEndTime,
+      estimatedTimeFormatted,
+      status: target.status,
+      reason: target.reason,
+      location: target.sourceLocation,
+      submittedAt: target.submittedAt,
+      completedAt: target.completedAt,
+      rejectedAt: target.rejectedAt,
+      rescheduledAt: target.rescheduledAt,
+      rescheduledToDate: target.rescheduledToDate || '',
+      rescheduleMessage: target.rescheduleMessage || '',
+      expiredAt: target.expiredAt,
+      rejectionReason:
+        target.status === 'REJECTED' || target.status === 'EXPIRED'
+          ? target.rejectionReason
+          : undefined,
       officeStatus: settings.availabilityStatus,
       isOnline: settings.availabilityStatus === 'ONLINE',
-      // Always include safe display name/school/designation/reason if token verified or public receipt lookup
+      totalActiveInQueue,
+      applicantName: isOwner
+        ? target.applicantName
+        : `${target.applicantName.split(' ')[0]} ***`,
       ...(isOwner
         ? {
-            applicantName: appointment.applicantName,
-            schoolName: appointment.schoolName || '',
-            designation: appointment.designation || '',
-            reason: appointment.reason,
-            location: appointment.sourceLocation
+            mobileNumber: target.mobileNumber,
+            schoolName: target.schoolName || '',
+            designation: target.designation || ''
           }
         : {})
     });
@@ -207,32 +274,19 @@ export const subscribeAppointmentPush = async (req, res) => {
 export const getActiveQueueAppointments = async (req, res) => {
   try {
     const officeCode = req.query.officeCode || 'zp-ceo-nanded';
+    await ensureDailyRolloverIfNeeded(officeCode);
+
     const activeQueue = await Appointment.find({
       officeCode,
       status: 'ACTIVE'
-    }).sort({ queueSequence: 1, submittedAt: 1 });
+    }).sort({ queueDate: 1, queueSequence: 1, submittedAt: 1 });
 
     const stats = await getDashboardStats(officeCode);
 
     return res.status(200).json({
       success: true,
       count: activeQueue.length,
-      activeQueue: activeQueue.map(app => ({
-        id: app.appointmentId,
-        appointmentId: app.appointmentId,
-        applicantName: app.applicantName,
-        mobileNumber: app.mobileNumber,
-        reason: app.reason,
-        details: app.issueDetails,
-        location: app.sourceLocation,
-        taluka: app.taluka,
-        queuePosition: app.currentQueuePosition,
-        estimatedStartTime: app.estimatedStartTime,
-        estimatedEndTime: app.estimatedEndTime,
-        estimatedTimeFormatted: `${app.estimatedStartTime} – ${app.estimatedEndTime}`,
-        submittedAt: app.submittedAt,
-        status: app.status
-      })),
+      activeQueue: activeQueue.map(formatAppointmentDTO),
       stats
     });
   } catch (error) {
@@ -257,7 +311,8 @@ export const completeAppointment = async (req, res) => {
       success: true,
       message: `Appointment ${id} completed successfully. Queue recalculated.`,
       appointment: result.appointment,
-      activeQueue: result.updatedQueue
+      activeQueue: result.updatedQueue,
+      stats: result.stats
     });
   } catch (error) {
     return res.status(error.statusCode || 500).json({
@@ -281,7 +336,8 @@ export const rejectAppointment = async (req, res) => {
       success: true,
       message: `Appointment ${id} rejected. Queue recalculated.`,
       appointment: result.appointment,
-      activeQueue: result.updatedQueue
+      activeQueue: result.updatedQueue,
+      stats: result.stats
     });
   } catch (error) {
     return res.status(error.statusCode || 500).json({
@@ -308,6 +364,31 @@ export const rescheduleAppointment = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: `Appointment ${id} rescheduled. User notified and queue recalculated.`,
+      appointment: result.appointment,
+      activeQueue: result.updatedQueue,
+      stats: result.stats
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message
+    });
+  }
+};
+
+/**
+ * Admin: Extend/Increase Appointment Time by +5 minutes
+ */
+export const extendAppointmentTime = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { minutes = 5 } = req.body;
+
+    const result = await extendAppointmentTimeById(id, Number(minutes) || 5);
+
+    return res.status(200).json({
+      success: true,
+      message: `Appointment ${id} time extended by ${minutes} minutes.`,
       appointment: result.appointment,
       activeQueue: result.updatedQueue,
       stats: result.stats
@@ -354,7 +435,8 @@ export const addAppointmentRemarks = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: 'Internal remark saved successfully.',
-      internalRemarks: appointment.internalRemarks
+      internalRemarks: appointment.internalRemarks,
+      appointment: formatAppointmentDTO(appointment)
     });
   } catch (error) {
     return res.status(500).json({
@@ -370,45 +452,16 @@ export const addAppointmentRemarks = async (req, res) => {
 export const getDashboardOverview = async (req, res) => {
   try {
     const officeCode = req.query.officeCode || 'zp-ceo-nanded';
+    await ensureDailyRolloverIfNeeded(officeCode);
+
     const stats = await getDashboardStats(officeCode);
     const activeQueue = await Appointment.find({
       officeCode,
       status: 'ACTIVE'
-    }).sort({ queueSequence: 1, submittedAt: 1 });
+    }).sort({ queueDate: 1, queueSequence: 1, submittedAt: 1 });
 
-    const currentServing = activeQueue.length > 0 ? {
-      id: activeQueue[0].appointmentId,
-      appointmentId: activeQueue[0].appointmentId,
-      applicantName: activeQueue[0].applicantName,
-      mobileNumber: activeQueue[0].mobileNumber,
-      reason: activeQueue[0].reason,
-      details: activeQueue[0].issueDetails,
-      location: activeQueue[0].sourceLocation,
-      taluka: activeQueue[0].taluka,
-      queuePosition: activeQueue[0].currentQueuePosition,
-      estimatedStartTime: activeQueue[0].estimatedStartTime,
-      estimatedEndTime: activeQueue[0].estimatedEndTime,
-      estimatedTimeFormatted: `${activeQueue[0].estimatedStartTime} – ${activeQueue[0].estimatedEndTime}`,
-      submittedAt: activeQueue[0].submittedAt,
-      status: activeQueue[0].status
-    } : null;
-
-    const nextUp = activeQueue.length > 1 ? {
-      id: activeQueue[1].appointmentId,
-      appointmentId: activeQueue[1].appointmentId,
-      applicantName: activeQueue[1].applicantName,
-      mobileNumber: activeQueue[1].mobileNumber,
-      reason: activeQueue[1].reason,
-      details: activeQueue[1].issueDetails,
-      location: activeQueue[1].sourceLocation,
-      taluka: activeQueue[1].taluka,
-      queuePosition: activeQueue[1].currentQueuePosition,
-      estimatedStartTime: activeQueue[1].estimatedStartTime,
-      estimatedEndTime: activeQueue[1].estimatedEndTime,
-      estimatedTimeFormatted: `${activeQueue[1].estimatedStartTime} – ${activeQueue[1].estimatedEndTime}`,
-      submittedAt: activeQueue[1].submittedAt,
-      status: activeQueue[1].status
-    } : null;
+    const currentServing = activeQueue.length > 0 ? formatAppointmentDTO(activeQueue[0]) : null;
+    const nextUp = activeQueue.length > 1 ? formatAppointmentDTO(activeQueue[1]) : null;
 
     return res.status(200).json({
       success: true,
@@ -444,59 +497,10 @@ export const getAppointmentById = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      appointment: {
-        id: appointment.appointmentId,
-        appointmentId: appointment.appointmentId,
-        applicantName: appointment.applicantName,
-        mobileNumber: appointment.mobileNumber,
-        schoolName: appointment.schoolName || '',
-        designation: appointment.designation || '',
-        reason: appointment.reason,
-        details: appointment.issueDetails,
-        location: appointment.sourceLocation,
-        taluka: appointment.taluka,
-        queuePosition: appointment.currentQueuePosition,
-        estimatedStartTime: appointment.estimatedStartTime,
-        estimatedEndTime: appointment.estimatedEndTime,
-        estimatedTimeFormatted: `${appointment.estimatedStartTime} – ${appointment.estimatedEndTime}`,
-        submittedAt: appointment.submittedAt,
-        completedAt: appointment.completedAt,
-        rejectedAt: appointment.rejectedAt,
-        rescheduledAt: appointment.rescheduledAt,
-        rescheduledBy: appointment.rescheduledBy || '',
-        rescheduledToDate: appointment.rescheduledToDate || '',
-        rescheduleMessage: appointment.rescheduleMessage || '',
-        status: appointment.status,
-        internalRemarks: appointment.internalRemarks
-      }
+      appointment: formatAppointmentDTO(appointment)
     });
   } catch (error) {
     return res.status(500).json({
-      success: false,
-      message: error.message
-    });
-  }
-};
-
-/**
- * Admin: Extend/Increase Appointment Time by +5 minutes
- */
-export const extendAppointmentTime = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { minutes = 5 } = req.body;
-
-    const result = await extendAppointmentTimeById(id, Number(minutes) || 5);
-
-    return res.status(200).json({
-      success: true,
-      message: `Appointment ${id} time extended by ${minutes} minutes.`,
-      appointment: result.appointment,
-      activeQueue: result.updatedQueue,
-      stats: result.stats
-    });
-  } catch (error) {
-    return res.status(error.statusCode || 500).json({
       success: false,
       message: error.message
     });

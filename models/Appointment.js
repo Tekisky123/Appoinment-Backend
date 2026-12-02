@@ -82,6 +82,10 @@ const appointmentSchema = new mongoose.Schema(
       enum: ['mr', 'en'],
       default: 'mr'
     },
+    isWalkIn: {
+      type: Boolean,
+      default: false
+    },
     queueDate: {
       type: String,
       required: true,
@@ -123,7 +127,7 @@ const appointmentSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['ACTIVE', 'COMPLETED', 'REJECTED', 'RESCHEDULED'],
+      enum: ['ACTIVE', 'COMPLETED', 'REJECTED', 'RESCHEDULED', 'EXPIRED'],
       default: 'ACTIVE',
       index: true
     },
@@ -138,6 +142,12 @@ const appointmentSchema = new mongoose.Schema(
     rejectedAt: {
       type: Date
     },
+    rescheduledAt: {
+      type: Date
+    },
+    expiredAt: {
+      type: Date
+    },
     completedBy: {
       type: String
     },
@@ -147,9 +157,6 @@ const appointmentSchema = new mongoose.Schema(
     rejectionReason: {
       type: String,
       default: ''
-    },
-    rescheduledAt: {
-      type: Date
     },
     rescheduledBy: {
       type: String,
@@ -191,7 +198,6 @@ const appointmentSchema = new mongoose.Schema(
   }
 );
 
-// Compound indexes for fast query performance
 appointmentSchema.index({ officeCode: 1, queueDate: 1, status: 1, queueSequence: 1 });
 appointmentSchema.index({ officeCode: 1, currentQueuePosition: 1 });
 

@@ -54,6 +54,30 @@ const officeSettingSchema = new mongoose.Schema(
       type: Number,
       default: 50
     },
+    autoRolloverEnabled: {
+      type: Boolean,
+      default: true
+    },
+    autoCloseAtClosingTime: {
+      type: Boolean,
+      default: false
+    },
+    autoOpenAtOpeningTime: {
+      type: Boolean,
+      default: false
+    },
+    lastRolloverDate: {
+      type: String,
+      default: ''
+    },
+    lastCronRunAt: {
+      type: Date,
+      default: null
+    },
+    lastCronStatus: {
+      type: String,
+      default: ''
+    },
     lastStatusUpdatedBy: {
       type: String,
       default: 'System'

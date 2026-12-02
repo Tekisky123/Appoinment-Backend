@@ -1,29 +1,35 @@
 import { Appointment } from '../models/Appointment.js';
 import { AppointmentHistory } from '../models/AppointmentHistory.js';
+import { formatAppointmentDTO } from '../services/queueService.js';
+import { ensureDailyRolloverIfNeeded } from '../services/cronService.js';
 
 export const getHistory = async (req, res) => {
   try {
     const officeCode = req.query.officeCode || 'zp-ceo-nanded';
-    const { status, search, startDate, endDate, limit = 100 } = req.query;
+    await ensureDailyRolloverIfNeeded(officeCode);
+
+    const { status, search, startDate, endDate, limit = 150 } = req.query;
 
     const query = {
       officeCode,
-      status: { $in: ['COMPLETED', 'REJECTED', 'RESCHEDULED'] }
+      status: { $in: ['COMPLETED', 'REJECTED', 'RESCHEDULED', 'EXPIRED'] }
     };
 
     if (status && status !== 'ALL') {
       query.status = status.toUpperCase();
     }
 
-    if (search) {
-      const searchRegex = new RegExp(search.trim(), 'i');
+    if (search && search.trim()) {
+      const escaped = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const searchRegex = new RegExp(escaped, 'i');
       query.$or = [
         { appointmentId: searchRegex },
         { applicantName: searchRegex },
         { mobileNumber: searchRegex },
         { schoolName: searchRegex },
         { designation: searchRegex },
-        { sourceLocation: searchRegex }
+        { sourceLocation: searchRegex },
+        { reason: searchRegex }
       ];
     }
 
@@ -39,34 +45,9 @@ export const getHistory = async (req, res) => {
 
     const historyItems = await Appointment.find(query)
       .sort({ updatedAt: -1, submittedAt: -1 })
-      .limit(Number(limit));
+      .limit(Math.min(500, Number(limit) || 150));
 
-    const formatted = historyItems.map(app => ({
-      id: app.appointmentId,
-      appointmentId: app.appointmentId,
-      applicantName: app.applicantName,
-      mobileNumber: app.mobileNumber,
-      schoolName: app.schoolName || '',
-      designation: app.designation || '',
-      reason: app.reason,
-      details: app.issueDetails,
-      location: app.sourceLocation,
-      taluka: app.taluka,
-      originalQueuePosition: app.originalQueuePosition,
-      status: app.status,
-      bookingTime: app.bookingTime || '',
-      appointmentTime: app.appointmentTime || app.bookingTime || '',
-      submittedAt: app.submittedAt,
-      createdAt: app.createdAt || app.submittedAt,
-      completedAt: app.completedAt,
-      rejectedAt: app.rejectedAt,
-      rejectionReason: app.rejectionReason,
-      rescheduledAt: app.rescheduledAt,
-      rescheduledBy: app.rescheduledBy || '',
-      rescheduledToDate: app.rescheduledToDate || '',
-      rescheduleMessage: app.rescheduleMessage || '',
-      internalRemarks: app.internalRemarks
-    }));
+    const formatted = historyItems.map(formatAppointmentDTO);
 
     return res.status(200).json({
       success: true,
@@ -98,7 +79,7 @@ export const getHistoryById = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      appointment,
+      appointment: formatAppointmentDTO(appointment),
       auditTrail
     });
   } catch (error) {

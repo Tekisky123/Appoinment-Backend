@@ -21,10 +21,71 @@ import { sendPushToAppointment } from './pushService.js';
 
 // Concurrency serialization lock for atomic FIFO queue mutations
 let queueLock = Promise.resolve();
-const withQueueLock = (fn) => {
+export const withQueueLock = (fn) => {
   const next = queueLock.then(fn, fn);
   queueLock = next.catch(() => {});
   return next;
+};
+
+/**
+ * Normalizes a Mongoose Appointment document or plain object into a consistent API DTO
+ */
+export const formatAppointmentDTO = (app) => {
+  if (!app) return null;
+  const obj = typeof app.toObject === 'function' ? app.toObject() : app;
+  const latestRemark =
+    Array.isArray(obj.internalRemarks) && obj.internalRemarks.length > 0
+      ? obj.internalRemarks[obj.internalRemarks.length - 1].text
+      : '';
+
+  const estimatedTimeFormatted =
+    obj.estimatedStartTime && obj.estimatedEndTime
+      ? `${obj.estimatedStartTime} – ${obj.estimatedEndTime}`
+      : obj.appointmentTime || obj.estimatedTimeFormatted || '';
+
+  return {
+    id: obj.appointmentId,
+    appointmentId: obj.appointmentId,
+    applicantName: obj.applicantName,
+    mobileNumber: obj.mobileNumber,
+    schoolName: obj.schoolName || '',
+    designation: obj.designation || '',
+    reason: obj.reason,
+    category: obj.category || 'general',
+    details: obj.issueDetails,
+    issueDetails: obj.issueDetails,
+    location: obj.sourceLocation,
+    sourceLocation: obj.sourceLocation,
+    district: obj.district,
+    taluka: obj.taluka,
+    isWalkIn: Boolean(obj.isWalkIn),
+    queueDate: obj.queueDate,
+    queuePosition: obj.currentQueuePosition,
+    currentQueuePosition: obj.currentQueuePosition,
+    originalQueuePosition: obj.originalQueuePosition,
+    bookingTime: obj.bookingTime || '',
+    appointmentTime: obj.appointmentTime || estimatedTimeFormatted,
+    estimatedStartTime: obj.estimatedStartTime || '',
+    estimatedEndTime: obj.estimatedEndTime || '',
+    estimatedTimeFormatted,
+    extraExtensionMinutes: Number(obj.extraExtensionMinutes || 0),
+    status: obj.status,
+    submittedAt: obj.submittedAt,
+    createdAt: obj.createdAt || obj.submittedAt,
+    completedAt: obj.completedAt,
+    rejectedAt: obj.rejectedAt,
+    rescheduledAt: obj.rescheduledAt,
+    expiredAt: obj.expiredAt,
+    completedBy: obj.completedBy,
+    rejectedBy: obj.rejectedBy,
+    rejectionReason: obj.rejectionReason || '',
+    rescheduledBy: obj.rescheduledBy || '',
+    rescheduledToDate: obj.rescheduledToDate || '',
+    rescheduleMessage: obj.rescheduleMessage || '',
+    adminRemarks: latestRemark,
+    remarks: latestRemark,
+    internalRemarks: obj.internalRemarks || []
+  };
 };
 
 /**
@@ -47,18 +108,58 @@ export const getOfficeSettings = async (officeCode = 'zp-ceo-nanded') => {
 };
 
 /**
+ * Generates a guaranteed unique annual appointmentId (ZP-YYYY-XXXX) without daily collisions
+ */
+const getNextUniqueAppointmentId = async (officeCode, currentYear) => {
+  const annualCounterId = `annual_${officeCode}_${currentYear}`;
+
+  const counterDoc = await Counter.findById(annualCounterId);
+  if (!counterDoc) {
+    const prefix = `ZP-${currentYear}-`;
+    const latest = await Appointment.find({
+      appointmentId: { $regex: `^${prefix}\\d+$` }
+    })
+      .select('appointmentId')
+      .sort({ appointmentId: -1 })
+      .limit(20);
+
+    let maxSeq = 0;
+    for (const item of latest) {
+      const numPart = parseInt(item.appointmentId.replace(prefix, ''), 10);
+      if (!Number.isNaN(numPart) && numPart < 9000 && numPart > maxSeq) {
+        maxSeq = numPart;
+      }
+    }
+
+    try {
+      await Counter.create({ _id: annualCounterId, seq: maxSeq });
+    } catch (_) {
+      // Ignore duplicate race on creation
+    }
+  }
+
+  let seq = await Counter.getNextSequence(annualCounterId);
+  let appointmentId = `ZP-${currentYear}-${String(seq).padStart(4, '0')}`;
+
+  while (await Appointment.exists({ appointmentId })) {
+    seq = await Counter.getNextSequence(annualCounterId);
+    appointmentId = `ZP-${currentYear}-${String(seq).padStart(4, '0')}`;
+  }
+
+  return appointmentId;
+};
+
+/**
  * Recalculates live FIFO queue positions and estimated times for all active appointments
  */
 export const recalculateActiveQueue = async (officeCode = 'zp-ceo-nanded', options = {}) => {
   const { justAdvancedAt = null } = options;
   const settings = await getOfficeSettings(officeCode);
-  const queueDate = getTodayDateIST();
 
-  // Find all active appointments sorted by queue sequence (strict FIFO: oldest arrival first)
   const activeAppointments = await Appointment.find({
     officeCode,
     status: 'ACTIVE'
-  }).sort({ queueSequence: 1, submittedAt: 1, createdAt: 1 });
+  }).sort({ queueDate: 1, queueSequence: 1, submittedAt: 1, createdAt: 1 });
 
   if (activeAppointments.length === 0) {
     const stats = await getDashboardStats(officeCode);
@@ -70,7 +171,6 @@ export const recalculateActiveQueue = async (officeCode = 'zp-ceo-nanded', optio
   const updatedQueue = [];
   const slotDuration = settings.appointmentDurationMinutes || 20;
 
-  // Real-time IST clock
   const now = new Date();
   const nowParts = new Intl.DateTimeFormat('en-IN', {
     timeZone: 'Asia/Kolkata',
@@ -79,15 +179,14 @@ export const recalculateActiveQueue = async (officeCode = 'zp-ceo-nanded', optio
     hour12: false
   }).formatToParts(now);
 
-  const h = parseInt(nowParts.find(p => p.type === 'hour')?.value || '15', 10);
-  const m = parseInt(nowParts.find(p => p.type === 'minute')?.value || '25', 10);
+  const h = parseInt(nowParts.find((p) => p.type === 'hour')?.value || '15', 10) % 24;
+  const m = parseInt(nowParts.find((p) => p.type === 'minute')?.value || '25', 10);
   const currentISTMinutes = h * 60 + m;
 
   for (let i = 0; i < activeAppointments.length; i++) {
     const app = activeAppointments[i];
     const newPosition = i + 1;
 
-    // Preserve the original booking/arrival timestamp permanently! Never overwrite with hardcoded opening hours.
     const originalTime = app.submittedAt || app.createdAt || new Date();
     const fallbackBookingTime = formatTimeIST(originalTime);
     const bookingTime = app.bookingTime || fallbackBookingTime;
@@ -97,10 +196,7 @@ export const recalculateActiveQueue = async (officeCode = 'zp-ceo-nanded', optio
     let finalEndTime;
 
     if (i === 0) {
-      // Token #1 (Currently Serving in CEO Cabin)
       if (justAdvancedAt) {
-        // Requirement 2: Previous appointment was completed early or on time (e.g. at 2:20 PM).
-        // The newly promoted appointment starts RIGHT NOW at 2:20 PM!
         finalStartTime = formatTimeIST(justAdvancedAt);
       } else if (app.estimatedStartTime) {
         finalStartTime = app.estimatedStartTime;
@@ -109,14 +205,12 @@ export const recalculateActiveQueue = async (officeCode = 'zp-ceo-nanded', optio
         finalStartTime = startTime;
       }
 
-      let startMin = parseTimeToMinutes(finalStartTime);
+      const startMin = parseTimeToMinutes(finalStartTime);
       let endMin = startMin + slotDuration + extraMins;
 
-      // Requirement 1: If currently serving appointment is still active and time has reached/exceeded end time
-      // (or is within 1 minute of ending), add 5 minutes to its time! (e.g., 2:30 + 5 = 2:35)
       if (currentISTMinutes >= endMin) {
         const neededBuffer = Math.max(endMin + 5, currentISTMinutes + 5);
-        extraMins += (neededBuffer - endMin);
+        extraMins += neededBuffer - endMin;
         endMin = neededBuffer;
       } else if (endMin - currentISTMinutes <= 1 && endMin > currentISTMinutes) {
         extraMins += 5;
@@ -125,8 +219,6 @@ export const recalculateActiveQueue = async (officeCode = 'zp-ceo-nanded', optio
 
       finalEndTime = formatMinutesTo12h(endMin);
     } else {
-      // Token #2, Token #3, etc. (Waiting in queue)
-      // Chain start time directly from preceding appointment's end time!
       const previousApp = updatedQueue[i - 1];
       finalStartTime = previousApp.estimatedEndTime;
       const startMin = parseTimeToMinutes(finalStartTime);
@@ -136,14 +228,13 @@ export const recalculateActiveQueue = async (officeCode = 'zp-ceo-nanded', optio
 
     const formattedWindow = `${finalStartTime} – ${finalEndTime}`;
 
-    // Update the FIFO queue position & adjusted slot in DB.
     bulkOps.push({
       updateOne: {
         filter: { _id: app._id },
         update: {
           $set: {
             currentQueuePosition: newPosition,
-            bookingTime: bookingTime,
+            bookingTime,
             appointmentTime: formattedWindow,
             estimatedStartTime: finalStartTime,
             estimatedEndTime: finalEndTime,
@@ -153,29 +244,21 @@ export const recalculateActiveQueue = async (officeCode = 'zp-ceo-nanded', optio
       }
     });
 
-    const updatedApp = {
+    const dto = formatAppointmentDTO({
       ...app.toObject(),
-      id: app.appointmentId,
-      location: app.sourceLocation,
-      details: app.issueDetails,
       currentQueuePosition: newPosition,
-      queuePosition: newPosition,
-      bookingTime: bookingTime,
+      bookingTime,
       appointmentTime: formattedWindow,
       estimatedStartTime: finalStartTime,
       estimatedEndTime: finalEndTime,
-      estimatedTimeFormatted: formattedWindow,
-      extraExtensionMinutes: extraMins,
-      submittedAt: app.submittedAt,
-      createdAt: app.createdAt || app.submittedAt
-    };
-    updatedQueue.push(updatedApp);
+      extraExtensionMinutes: extraMins
+    });
+    updatedQueue.push(dto);
 
-    // Notify public client for this specific appointment
     broadcastAppointmentUpdated(app.appointmentId, {
       appointmentId: app.appointmentId,
       queuePosition: newPosition,
-      bookingTime: bookingTime,
+      bookingTime,
       appointmentTime: formattedWindow,
       estimatedStartTime: finalStartTime,
       estimatedEndTime: finalEndTime,
@@ -187,7 +270,6 @@ export const recalculateActiveQueue = async (officeCode = 'zp-ceo-nanded', optio
     await Appointment.bulkWrite(bulkOps);
   }
 
-  // Broadcast refreshed queue and stats to admins and public subscribers
   const stats = await getDashboardStats(officeCode);
   broadcastQueueUpdated({ activeQueue: updatedQueue, stats });
 
@@ -211,12 +293,13 @@ export const createAppointment = async ({
   village = '',
   preferredDate = '',
   submissionLanguage = 'mr',
-  officeCode = 'zp-ceo-nanded'
+  officeCode = 'zp-ceo-nanded',
+  isWalkIn = false,
+  allowWhenOffline = false
 }) => {
   return withQueueLock(async () => {
-    // 1. Verify Office Availability Status
     const settings = await getOfficeSettings(officeCode);
-    if (settings.availabilityStatus !== 'ONLINE') {
+    if (!allowWhenOffline && settings.availabilityStatus !== 'ONLINE') {
       const error = new Error('Office is currently offline. Appointments cannot be registered.');
       error.statusCode = 403;
       error.code = 'OFFICE_OFFLINE';
@@ -224,34 +307,37 @@ export const createAppointment = async ({
     }
 
     const queueDate = getTodayDateIST();
-    const currentYear = new Date().getFullYear();
+    const currentYear = parseInt(queueDate.slice(0, 4), 10) || new Date().getFullYear();
 
-    // 2. Atomic counter increment for the day's queue sequence (ensures NO duplicate IDs or race conditions)
-    const counterId = `seq_${officeCode}_${queueDate}`;
-    const seqNumber = await Counter.getNextSequence(counterId);
-
-    // 3. Format permanent unique appointment ID e.g. ZP-2026-0001
-    const paddedSeq = String(seqNumber).padStart(4, '0');
-    const appointmentId = `ZP-${currentYear}-${paddedSeq}`;
-
-    // 4. Generate secure unguessable tracking token
-    const trackingToken = generateTrackingToken();
-
-    // 5. Determine new queue position
     const activeCount = await Appointment.countDocuments({
       officeCode,
       status: 'ACTIVE'
     });
+
+    if (settings.maxDailyQueue && activeCount >= settings.maxDailyQueue) {
+      const error = new Error(
+        `Daily queue limit (${settings.maxDailyQueue}) reached. Please try again tomorrow.`
+      );
+      error.statusCode = 429;
+      error.code = 'QUEUE_FULL';
+      throw error;
+    }
+
+    const dailyCounterId = `seq_${officeCode}_${queueDate}`;
+    const [seqNumber, appointmentId] = await Promise.all([
+      Counter.getNextSequence(dailyCounterId),
+      getNextUniqueAppointmentId(officeCode, currentYear)
+    ]);
+
+    const trackingToken = generateTrackingToken();
     const newQueuePosition = activeCount + 1;
 
-    // 6. Record the actual real-time booking/arrival timestamp in IST!
     const now = new Date();
     const slotDuration = settings.appointmentDurationMinutes || 20;
-    const { startTime, endTime, estimatedWindow } = formatTimeRangeFromDate(now, slotDuration);
-    const bookingTime = startTime; // Actual real booking time e.g. "02:50 PM"
+    const { startTime, endTime } = formatTimeRangeFromDate(now, slotDuration);
+    const bookingTime = startTime;
     const appointmentTime = startTime;
 
-    // 7. Save appointment to MongoDB with permanent arrival/booking timestamps
     const newAppointment = await Appointment.create({
       appointmentId,
       trackingToken,
@@ -269,6 +355,7 @@ export const createAppointment = async ({
       village,
       preferredDate,
       submissionLanguage,
+      isWalkIn,
       queueDate,
       queueSequence: seqNumber,
       currentQueuePosition: newQueuePosition,
@@ -281,36 +368,26 @@ export const createAppointment = async ({
       status: 'ACTIVE'
     });
 
-    // 8. Trigger real-time updates via Socket.IO
     const activeQueue = await recalculateActiveQueue(officeCode);
     const stats = await getDashboardStats(officeCode);
+    const dto =
+      activeQueue.find((a) => a.appointmentId === appointmentId) ||
+      formatAppointmentDTO(newAppointment);
 
     broadcastToAdmin('appointment:new', {
-      appointment: {
-        ...newAppointment.toObject(),
-        id: newAppointment.appointmentId,
-        schoolName: newAppointment.schoolName,
-        designation: newAppointment.designation,
-        location: newAppointment.sourceLocation,
-        details: newAppointment.issueDetails,
-        bookingTime,
-        appointmentTime,
-        estimatedStartTime: startTime,
-        estimatedEndTime: endTime,
-        estimatedTimeFormatted: `${startTime} – ${endTime}`
-      },
+      appointment: dto,
       activeQueue,
       stats
     });
 
     return {
-      appointment: newAppointment,
+      appointment: dto,
       trackingToken,
-      bookingTime,
-      appointmentTime,
-      estimatedStartTime: startTime,
-      estimatedEndTime: endTime,
-      estimatedTimeFormatted: `${startTime} – ${endTime}`
+      bookingTime: dto.bookingTime,
+      appointmentTime: dto.appointmentTime,
+      estimatedStartTime: dto.estimatedStartTime,
+      estimatedEndTime: dto.estimatedEndTime,
+      estimatedTimeFormatted: dto.estimatedTimeFormatted
     };
   });
 };
@@ -329,53 +406,53 @@ export const completeAppointmentById = async (appointmentId, adminUser = {}, rem
 
     const previousPosition = appointment.currentQueuePosition;
     const now = new Date();
+    const cleanRemarks = (remarks || '').trim();
 
-    // Update appointment status to COMPLETED
     appointment.status = 'COMPLETED';
     appointment.completedAt = now;
     appointment.completedBy = adminUser.name || 'CEO Office';
     appointment.currentQueuePosition = null;
-    if (remarks) {
+    if (cleanRemarks) {
       appointment.internalRemarks.push({
-        text: remarks,
+        text: cleanRemarks,
         author: adminUser.name || 'CEO Office',
         timestamp: now
       });
     }
     await appointment.save();
 
-    // Save immutable history entry
     await AppointmentHistory.create({
       appointmentId: appointment.appointmentId,
       appointmentRef: appointment._id,
       applicantName: appointment.applicantName,
       mobileNumber: appointment.mobileNumber,
+      schoolName: appointment.schoolName || '',
+      designation: appointment.designation || '',
       reason: appointment.reason,
       sourceLocation: appointment.sourceLocation,
       previousStatus: 'ACTIVE',
       newStatus: 'COMPLETED',
       originalQueuePosition: previousPosition,
-      adminId: adminUser.id || 'admin',
+      adminId: adminUser.id || adminUser._id?.toString() || 'admin',
       adminName: adminUser.name || 'CEO Office',
-      remarks,
+      remarks: cleanRemarks,
       actionTimestamp: now
     });
 
-    // Recalculate remaining queue with completion timestamp
     const updatedQueue = await recalculateActiveQueue(appointment.officeCode, { justAdvancedAt: now });
     const stats = await getDashboardStats(appointment.officeCode);
+    const dto = formatAppointmentDTO(appointment);
 
-    // Automatically alert the newly promoted next citizen (Token #1)
     await notifyFirstInQueueTurn(updatedQueue, true);
 
     broadcastToAdmin('appointment:completed', {
       appointmentId,
-      appointment,
+      appointment: dto,
       activeQueue: updatedQueue,
       stats
     });
 
-    return { appointment, updatedQueue };
+    return { appointment: dto, updatedQueue, stats };
   });
 };
 
@@ -393,56 +470,56 @@ export const rejectAppointmentById = async (appointmentId, adminUser = {}, reaso
 
     const previousPosition = appointment.currentQueuePosition;
     const now = new Date();
-    const rejectionReasonText = reason || 'Jurisdiction / Incomplete Documentation';
+    const rejectionReasonText = (reason || '').trim() || 'Jurisdiction / Incomplete Documentation';
+    const cleanRemarks = (remarks || '').trim();
 
-    // Update appointment status to REJECTED
     appointment.status = 'REJECTED';
     appointment.rejectedAt = now;
     appointment.rejectedBy = adminUser.name || 'CEO Office';
     appointment.rejectionReason = rejectionReasonText;
     appointment.currentQueuePosition = null;
-    if (remarks) {
+    if (cleanRemarks) {
       appointment.internalRemarks.push({
-        text: remarks,
+        text: cleanRemarks,
         author: adminUser.name || 'CEO Office',
         timestamp: now
       });
     }
     await appointment.save();
 
-    // Save immutable history entry
     await AppointmentHistory.create({
       appointmentId: appointment.appointmentId,
       appointmentRef: appointment._id,
       applicantName: appointment.applicantName,
       mobileNumber: appointment.mobileNumber,
+      schoolName: appointment.schoolName || '',
+      designation: appointment.designation || '',
       reason: appointment.reason,
       sourceLocation: appointment.sourceLocation,
       previousStatus: 'ACTIVE',
       newStatus: 'REJECTED',
       originalQueuePosition: previousPosition,
-      adminId: adminUser.id || 'admin',
+      adminId: adminUser.id || adminUser._id?.toString() || 'admin',
       adminName: adminUser.name || 'CEO Office',
       rejectionReason: rejectionReasonText,
-      remarks,
+      remarks: cleanRemarks,
       actionTimestamp: now
     });
 
-    // Recalculate remaining queue with completion timestamp
     const updatedQueue = await recalculateActiveQueue(appointment.officeCode, { justAdvancedAt: now });
     const stats = await getDashboardStats(appointment.officeCode);
+    const dto = formatAppointmentDTO(appointment);
 
-    // Automatically alert the newly promoted next citizen (Token #1)
     await notifyFirstInQueueTurn(updatedQueue, true);
 
     broadcastToAdmin('appointment:rejected', {
       appointmentId,
-      appointment,
+      appointment: dto,
       activeQueue: updatedQueue,
       stats
     });
 
-    return { appointment, updatedQueue };
+    return { appointment: dto, updatedQueue, stats };
   });
 };
 
@@ -465,8 +542,8 @@ export const rescheduleAppointmentById = async (
 
     const previousPosition = appointment.currentQueuePosition;
     const now = new Date();
+    const cleanRemarks = (remarks || '').trim();
 
-    // Default visit date to tomorrow in IST if not explicitly supplied
     let targetDate = rescheduledToDate;
     if (!targetDate) {
       const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
@@ -480,10 +557,9 @@ export const rescheduleAppointmentById = async (
     }
 
     const defaultMsg =
-      rescheduleMessage ||
+      (rescheduleMessage || '').trim() ||
       'आज आपली भेट होऊ शकली नाही. कृपया उद्या भेटण्यासाठी यावे. धन्यवाद. / Your appointment could not be completed today. Kindly visit tomorrow. Thank you.';
 
-    // Update appointment status to RESCHEDULED
     appointment.status = 'RESCHEDULED';
     appointment.rescheduledAt = now;
     appointment.rescheduledBy = adminUser.name || 'CEO Office';
@@ -491,16 +567,15 @@ export const rescheduleAppointmentById = async (
     appointment.rescheduleMessage = defaultMsg;
     appointment.currentQueuePosition = null;
 
-    if (remarks) {
+    if (cleanRemarks) {
       appointment.internalRemarks.push({
-        text: remarks,
+        text: cleanRemarks,
         author: adminUser.name || 'CEO Office',
         timestamp: now
       });
     }
     await appointment.save();
 
-    // Save immutable history entry
     await AppointmentHistory.create({
       appointmentId: appointment.appointmentId,
       appointmentRef: appointment._id,
@@ -513,31 +588,28 @@ export const rescheduleAppointmentById = async (
       previousStatus: 'ACTIVE',
       newStatus: 'RESCHEDULED',
       originalQueuePosition: previousPosition,
-      adminId: adminUser.id || 'admin',
+      adminId: adminUser.id || adminUser._id?.toString() || 'admin',
       adminName: adminUser.name || 'CEO Office',
       rescheduledToDate: targetDate,
       rescheduleMessage: defaultMsg,
-      remarks,
+      remarks: cleanRemarks,
       actionTimestamp: now
     });
 
-    // Advance remaining queue
     const updatedQueue = await recalculateActiveQueue(appointment.officeCode, { justAdvancedAt: now });
     const stats = await getDashboardStats(appointment.officeCode);
+    const dto = formatAppointmentDTO(appointment);
 
-    // Send Web Push reschedule notification to the rescheduled citizen's phone
     await sendPushToAppointment(appointment, {
       title: 'जिल्हा परिषद नांदेड | भेट उद्यासाठी पुनर्नियोजित',
       body: `आज आपली भेट होऊ शकली नाही. कृपया ${targetDate} रोजी भेटण्यासाठी यावे. धन्यवाद.`
     });
 
-    // Automatically alert the newly promoted next citizen (Token #1)
     await notifyFirstInQueueTurn(updatedQueue, true);
 
-    // Broadcast reschedule to Admin and Public client
     broadcastToAdmin('appointment:rescheduled', {
       appointmentId,
-      appointment,
+      appointment: dto,
       rescheduledToDate: targetDate,
       rescheduleMessage: defaultMsg,
       activeQueue: updatedQueue,
@@ -552,32 +624,8 @@ export const rescheduleAppointmentById = async (
       queuePosition: null
     });
 
-    return { appointment, updatedQueue, stats };
+    return { appointment: dto, updatedQueue, stats };
   });
-};
-
-/**
- * Calculates current real-time dashboard statistics from MongoDB
- */
-export const getDashboardStats = async (officeCode = 'zp-ceo-nanded') => {
-  const today = getTodayDateIST();
-
-  const [activeCount, completedCount, rejectedCount, rescheduledCount, totalToday] = await Promise.all([
-    Appointment.countDocuments({ officeCode, status: 'ACTIVE' }),
-    Appointment.countDocuments({ officeCode, status: 'COMPLETED' }),
-    Appointment.countDocuments({ officeCode, status: 'REJECTED' }),
-    Appointment.countDocuments({ officeCode, status: 'RESCHEDULED' }),
-    Appointment.countDocuments({ officeCode, queueDate: today })
-  ]);
-
-  return {
-    todayTotal: totalToday,
-    activeQueue: activeCount,
-    completed: completedCount,
-    rejected: rejectedCount,
-    rescheduled: rescheduledCount,
-    nextPosition: activeCount + 1
-  };
 };
 
 /**
@@ -608,24 +656,24 @@ export const extendAppointmentTimeById = async (appointmentId, addMinutes = 5) =
 
     const activeQueue = await recalculateActiveQueue(appointment.officeCode);
     const stats = await getDashboardStats(appointment.officeCode);
+    const dto = activeQueue.find((a) => a.appointmentId === appointmentId) || formatAppointmentDTO(appointment);
 
     broadcastAppointmentUpdated(appointmentId, {
       appointmentId,
-      queuePosition: appointment.currentQueuePosition,
-      bookingTime: appointment.bookingTime,
-      appointmentTime: estimatedWindow,
-      estimatedStartTime: startTime,
-      estimatedEndTime: endTime,
-      estimatedTimeFormatted: estimatedWindow
+      queuePosition: dto.currentQueuePosition,
+      bookingTime: dto.bookingTime,
+      appointmentTime: dto.appointmentTime,
+      estimatedStartTime: dto.estimatedStartTime,
+      estimatedEndTime: dto.estimatedEndTime,
+      estimatedTimeFormatted: dto.estimatedTimeFormatted
     });
 
-    return { appointment, updatedQueue: activeQueue, stats };
+    return { appointment: dto, updatedQueue: activeQueue, stats };
   });
 };
 
 /**
- * Helper: Notifies Token #1 via Socket.IO + Web Push (for locked screens / closed tabs)
- * Triggered immediately when admin finishes previous appointment, or by 1-minute cron when turn time arrives.
+ * Notifies Token #1 via Socket.IO + Web Push when turn time arrives or queue advances
  */
 export const notifyFirstInQueueTurn = async (updatedQueue = [], forceTrigger = false) => {
   try {
@@ -643,15 +691,14 @@ export const notifyFirstInQueueTurn = async (updatedQueue = [], forceTrigger = f
       minute: 'numeric',
       hour12: false
     }).formatToParts(now);
-    const h = parseInt(nowParts.find(p => p.type === 'hour')?.value || '0', 10);
-    const m = parseInt(nowParts.find(p => p.type === 'minute')?.value || '0', 10);
+    const h = parseInt(nowParts.find((p) => p.type === 'hour')?.value || '0', 10) % 24;
+    const m = parseInt(nowParts.find((p) => p.type === 'minute')?.value || '0', 10);
     const currentISTMinutes = h * 60 + m;
     const startMin = parseTimeToMinutes(first.estimatedStartTime);
 
-    const timeReached = !isNaN(startMin) && currentISTMinutes >= startMin;
+    const timeReached = !Number.isNaN(startMin) && currentISTMinutes >= startMin;
     if (!forceTrigger && !timeReached) return;
 
-    // Prevent duplicate cron alerts within 10 minutes unless forced by admin completion
     if (!forceTrigger && doc.lastTurnAlertSentAt) {
       const elapsedMs = now.getTime() - new Date(doc.lastTurnAlertSentAt).getTime();
       if (elapsedMs < 10 * 60 * 1000) return;
@@ -681,9 +728,7 @@ export const notifyFirstInQueueTurn = async (updatedQueue = [], forceTrigger = f
 };
 
 /**
- * 1-Minute Queue Cron Job:
- * 1. Recalculates active queue slots & overtime extensions
- * 2. Sends live turn arrival alert to Token #1 if their scheduled meeting time has arrived
+ * 1-Minute Queue Cron Job: recalculates active slots/overtime and sends turn alerts
  */
 export const runOneMinuteQueueCron = async (officeCode = 'zp-ceo-nanded') => {
   return withQueueLock(async () => {
@@ -691,4 +736,31 @@ export const runOneMinuteQueueCron = async (officeCode = 'zp-ceo-nanded') => {
     await notifyFirstInQueueTurn(updatedQueue, false);
     return updatedQueue;
   });
+};
+
+/**
+ * Calculates current real-time dashboard statistics from MongoDB
+ */
+export const getDashboardStats = async (officeCode = 'zp-ceo-nanded') => {
+  const today = getTodayDateIST();
+
+  const [activeCount, completedCount, rejectedCount, rescheduledCount, expiredCount, totalToday] =
+    await Promise.all([
+      Appointment.countDocuments({ officeCode, status: 'ACTIVE' }),
+      Appointment.countDocuments({ officeCode, status: 'COMPLETED' }),
+      Appointment.countDocuments({ officeCode, status: 'REJECTED' }),
+      Appointment.countDocuments({ officeCode, status: 'RESCHEDULED' }),
+      Appointment.countDocuments({ officeCode, status: 'EXPIRED' }),
+      Appointment.countDocuments({ officeCode, queueDate: today })
+    ]);
+
+  return {
+    todayTotal: totalToday,
+    activeQueue: activeCount,
+    completed: completedCount,
+    rejected: rejectedCount,
+    rescheduled: rescheduledCount,
+    expired: expiredCount,
+    nextPosition: activeCount + 1
+  };
 };

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { loginAdmin } from '../controllers/authController.js';
+import { validateAppointmentInput } from '../validators/appointmentValidator.js';
 import {
   getAdminOfficeStatus,
   updateOfficeStatus,
@@ -9,14 +10,16 @@ import {
 import {
   getActiveQueueAppointments,
   getAppointmentById,
+  createAdminWalkInAppointment,
   completeAppointment,
   rejectAppointment,
   rescheduleAppointment,
-  addAppointmentRemarks,
   extendAppointmentTime,
+  addAppointmentRemarks,
   getDashboardOverview
 } from '../controllers/appointmentController.js';
 import { getHistory, getHistoryById } from '../controllers/historyController.js';
+import { handleDailyMaintenanceCron, fetchCronLogs } from '../controllers/cronController.js';
 
 const router = Router();
 
@@ -34,9 +37,14 @@ router.get('/office-status', getAdminOfficeStatus);
 router.patch('/office-status', updateOfficeStatus);
 router.patch('/settings', updateOfficeSettings);
 
+// Cron & Maintenance Controls
+router.get('/cron/logs', fetchCronLogs);
+router.post('/cron/run', handleDailyMaintenanceCron);
+
 // FIFO Active Queue & Appointments
 router.get('/appointments', getActiveQueueAppointments);
 router.get('/appointments/active', getActiveQueueAppointments);
+router.post('/appointments', validateAppointmentInput, createAdminWalkInAppointment);
 router.get('/appointments/:id', getAppointmentById);
 
 // Appointment Actions (FIFO Transition)

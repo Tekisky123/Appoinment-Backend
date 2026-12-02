@@ -23,7 +23,7 @@ router.post('/appointments', publicSubmissionLimiter, validateAppointmentInput, 
 // Public appointment status tracking
 router.get('/appointments/:appointmentId/status', getPublicAppointmentStatus);
 
-// Save citizen device Web Push subscription for lock-screen / closed-tab alerts
+// Save citizen device Web Push subscription
 router.post('/appointments/:appointmentId/subscribe-push', subscribeAppointmentPush);
 
 export default router;

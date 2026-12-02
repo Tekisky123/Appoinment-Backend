@@ -43,7 +43,7 @@ const appointmentHistorySchema = new mongoose.Schema(
     newStatus: {
       type: String,
       required: true,
-      enum: ['COMPLETED', 'REJECTED', 'RESCHEDULED']
+      enum: ['COMPLETED', 'REJECTED', 'RESCHEDULED', 'EXPIRED']
     },
     originalQueuePosition: {
       type: Number

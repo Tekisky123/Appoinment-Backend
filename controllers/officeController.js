@@ -1,5 +1,7 @@
 import { OfficeSetting } from '../models/OfficeSetting.js';
+import { Appointment } from '../models/Appointment.js';
 import { getOfficeSettings, getDashboardStats, recalculateActiveQueue } from '../services/queueService.js';
+import { ensureDailyRolloverIfNeeded } from '../services/cronService.js';
 import { broadcastOfficeStatus } from '../services/socketService.js';
 
 /**
@@ -9,7 +11,13 @@ import { broadcastOfficeStatus } from '../services/socketService.js';
 export const getPublicOfficeStatus = async (req, res) => {
   try {
     const officeCode = req.query.officeCode || 'zp-ceo-nanded';
+    await ensureDailyRolloverIfNeeded(officeCode);
+
     const settings = await getOfficeSettings(officeCode);
+    const activeCount = await Appointment.countDocuments({
+      officeCode,
+      status: 'ACTIVE'
+    });
 
     return res.status(200).json({
       success: true,
@@ -21,7 +29,9 @@ export const getPublicOfficeStatus = async (req, res) => {
       openingTime: settings.openingTime,
       closingTime: settings.closingTime,
       appointmentDurationMinutes: settings.appointmentDurationMinutes,
-      helpline: settings.helpline
+      helpline: settings.helpline,
+      maxDailyQueue: settings.maxDailyQueue,
+      activeQueueCount: activeCount
     });
   } catch (error) {
     return res.status(500).json({
@@ -37,6 +47,8 @@ export const getPublicOfficeStatus = async (req, res) => {
 export const getAdminOfficeStatus = async (req, res) => {
   try {
     const officeCode = req.query.officeCode || 'zp-ceo-nanded';
+    await ensureDailyRolloverIfNeeded(officeCode);
+
     const settings = await getOfficeSettings(officeCode);
     const stats = await getDashboardStats(officeCode);
 
@@ -98,7 +110,6 @@ export const updateOfficeStatus = async (req, res) => {
       stats
     };
 
-    // Broadcast status change immediately to all connected Admin and Public clients via Socket.IO
     broadcastOfficeStatus(payload);
 
     return res.status(200).json({
@@ -118,7 +129,7 @@ export const updateOfficeStatus = async (req, res) => {
 };
 
 /**
- * Admin Updates Office Settings (e.g. slot duration, hours)
+ * Admin Updates Office Settings (slot duration, hours, cron preferences)
  */
 export const updateOfficeSettings = async (req, res) => {
   try {
@@ -129,16 +140,34 @@ export const updateOfficeSettings = async (req, res) => {
       closingTime,
       officeName,
       officeNameMr,
-      helpline
+      helpline,
+      maxDailyQueue,
+      autoRolloverEnabled,
+      autoCloseAtClosingTime,
+      autoOpenAtOpeningTime
     } = req.body;
 
     const updateFields = {};
-    if (appointmentDurationMinutes) updateFields.appointmentDurationMinutes = Number(appointmentDurationMinutes);
-    if (openingTime) updateFields.openingTime = openingTime;
-    if (closingTime) updateFields.closingTime = closingTime;
-    if (officeName) updateFields.officeName = officeName;
-    if (officeNameMr) updateFields.officeNameMr = officeNameMr;
-    if (helpline) updateFields.helpline = helpline;
+    if (appointmentDurationMinutes !== undefined) {
+      updateFields.appointmentDurationMinutes = Math.min(60, Math.max(5, Number(appointmentDurationMinutes)));
+    }
+    if (openingTime !== undefined) updateFields.openingTime = openingTime;
+    if (closingTime !== undefined) updateFields.closingTime = closingTime;
+    if (officeName !== undefined) updateFields.officeName = officeName;
+    if (officeNameMr !== undefined) updateFields.officeNameMr = officeNameMr;
+    if (helpline !== undefined) updateFields.helpline = helpline;
+    if (maxDailyQueue !== undefined) {
+      updateFields.maxDailyQueue = Math.min(500, Math.max(1, Number(maxDailyQueue)));
+    }
+    if (typeof autoRolloverEnabled === 'boolean') {
+      updateFields.autoRolloverEnabled = autoRolloverEnabled;
+    }
+    if (typeof autoCloseAtClosingTime === 'boolean') {
+      updateFields.autoCloseAtClosingTime = autoCloseAtClosingTime;
+    }
+    if (typeof autoOpenAtOpeningTime === 'boolean') {
+      updateFields.autoOpenAtOpeningTime = autoOpenAtOpeningTime;
+    }
 
     const settings = await OfficeSetting.findOneAndUpdate(
       { officeCode },
@@ -146,8 +175,7 @@ export const updateOfficeSettings = async (req, res) => {
       { new: true, upsert: true }
     );
 
-    // If slot duration or opening time changed, recalculate active queue times
-    if (appointmentDurationMinutes || openingTime) {
+    if (appointmentDurationMinutes !== undefined || openingTime !== undefined) {
       await recalculateActiveQueue(officeCode);
     }
 
