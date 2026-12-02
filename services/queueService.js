@@ -133,7 +133,7 @@ const getNextUniqueAppointmentId = async (officeCode, currentYear) => {
 
     try {
       await Counter.create({ _id: annualCounterId, seq: maxSeq });
-    } catch (_) {
+    } catch {
       // Ignore duplicate race on creation
     }
   }

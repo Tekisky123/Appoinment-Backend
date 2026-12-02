@@ -27,7 +27,7 @@ export const requireAuth = async (req, res, next) => {
 
     req.user = user;
     next();
-  } catch (error) {
+  } catch {
     return res.status(401).json({
       success: false,
       message: 'Authentication session expired or invalid. Please log in again.'

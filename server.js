@@ -24,14 +24,16 @@ const freePortIfInUse = (port) => {
           if (pid && pid !== String(process.pid) && pid !== '0') {
             try {
               execSync(`taskkill /F /PID ${pid}`, { stdio: 'ignore' });
-            } catch (_) {}
+            } catch {
+              // Ignore failed taskkill
+            }
           }
         }
       }
     } else {
       execSync(`lsof -ti :${port} | xargs kill -9 2>/dev/null || true`, { stdio: 'ignore' });
     }
-  } catch (_) {
+  } catch {
     // Port already free
   }
 };

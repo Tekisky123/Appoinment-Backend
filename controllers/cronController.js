@@ -30,7 +30,7 @@ const authorizeCronRequest = async (req) => {
       if (user && user.isActive) {
         return { authorized: true, source: 'MANUAL_ADMIN', user };
       }
-    } catch (_) {
+    } catch {
       // Invalid JWT
     }
   }

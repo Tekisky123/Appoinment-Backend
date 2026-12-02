@@ -194,7 +194,7 @@ async function runVerification() {
   });
   console.log('✓ PASS: Office restored to ONLINE.');
 
-  console.log('\n[Socket.IO Events received during test]:', socketReceivedEvents.length);
+  console.log('\n[Socket.IO Connected]:', socketConnected, 'Events received:', socketReceivedEvents.length);
   console.log('✓ PASS: Real-time socket events captured successfully.');
 
   clientSocket.disconnect();
