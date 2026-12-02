@@ -33,7 +33,8 @@ export const submitPublicAppointment = async (req, res) => {
       village,
       preferredDate,
       submissionLanguage,
-      officeCode
+      officeCode,
+      pushSubscription
     } = req.body;
 
     const targetOffice = officeCode || 'zp-ceo-nanded';
@@ -53,7 +54,8 @@ export const submitPublicAppointment = async (req, res) => {
       village,
       preferredDate,
       submissionLanguage: submissionLanguage || 'mr',
-      officeCode: targetOffice
+      officeCode: targetOffice,
+      pushSubscription: pushSubscription || null
     });
 
     return res.status(201).json({
@@ -221,11 +223,19 @@ export const getPublicAppointmentStatus = async (req, res) => {
 /**
  * Public: Get VAPID public key for Web Push alerts
  */
-export const getVapidKey = (req, res) => {
-  return res.status(200).json({
-    success: true,
-    publicKey: getVapidPublicKey()
-  });
+export const getVapidKey = async (req, res) => {
+  try {
+    const publicKey = await getVapidPublicKey();
+    return res.status(200).json({
+      success: true,
+      publicKey
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
 };
 
 /**

@@ -295,7 +295,8 @@ export const createAppointment = async ({
   submissionLanguage = 'mr',
   officeCode = 'zp-ceo-nanded',
   isWalkIn = false,
-  allowWhenOffline = false
+  allowWhenOffline = false,
+  pushSubscription = null
 }) => {
   return withQueueLock(async () => {
     const settings = await getOfficeSettings(officeCode);
@@ -365,7 +366,10 @@ export const createAppointment = async ({
       estimatedStartTime: startTime,
       estimatedEndTime: endTime,
       submittedAt: now,
-      status: 'ACTIVE'
+      status: 'ACTIVE',
+      ...(pushSubscription && pushSubscription.endpoint
+        ? { pushSubscription }
+        : {})
     });
 
     const activeQueue = await recalculateActiveQueue(officeCode);
@@ -373,6 +377,11 @@ export const createAppointment = async ({
     const dto =
       activeQueue.find((a) => a.appointmentId === appointmentId) ||
       formatAppointmentDTO(newAppointment);
+
+    // If citizen landed directly at Token #1, trigger immediate turn notification
+    if (dto.queuePosition === 1) {
+      await notifyFirstInQueueTurn(activeQueue, true);
+    }
 
     broadcastToAdmin('appointment:new', {
       appointment: dto,
@@ -443,6 +452,13 @@ export const completeAppointmentById = async (appointmentId, adminUser = {}, rem
     const stats = await getDashboardStats(appointment.officeCode);
     const dto = formatAppointmentDTO(appointment);
 
+    await sendPushToAppointment(appointment, {
+      type: 'COMPLETED',
+      title: 'जिल्हा परिषद नांदेड | भेट पूर्ण झाली आहे',
+      body: `${appointment.applicantName} (${appointment.appointmentId}) — आपली सीईओ कार्यालयातील भेट पूर्ण झाली आहे. धन्यवाद.`,
+      requireInteraction: false
+    });
+
     await notifyFirstInQueueTurn(updatedQueue, true);
 
     broadcastToAdmin('appointment:completed', {
@@ -509,6 +525,13 @@ export const rejectAppointmentById = async (appointmentId, adminUser = {}, reaso
     const updatedQueue = await recalculateActiveQueue(appointment.officeCode, { justAdvancedAt: now });
     const stats = await getDashboardStats(appointment.officeCode);
     const dto = formatAppointmentDTO(appointment);
+
+    await sendPushToAppointment(appointment, {
+      type: 'REJECTED',
+      title: 'जिल्हा परिषद नांदेड | भेट स्थिती अद्ययावत',
+      body: `${appointment.appointmentId} — आपली भेट विनंती नाकारण्यात आली आहे. कारण: ${rejectionReasonText}`,
+      requireInteraction: false
+    });
 
     await notifyFirstInQueueTurn(updatedQueue, true);
 
@@ -601,6 +624,7 @@ export const rescheduleAppointmentById = async (
     const dto = formatAppointmentDTO(appointment);
 
     await sendPushToAppointment(appointment, {
+      type: 'RESCHEDULED',
       title: 'जिल्हा परिषद नांदेड | भेट उद्यासाठी पुनर्नियोजित',
       body: `आज आपली भेट होऊ शकली नाही. कृपया ${targetDate} रोजी भेटण्यासाठी यावे. धन्यवाद.`
     });
@@ -716,8 +740,10 @@ export const notifyFirstInQueueTurn = async (updatedQueue = [], forceTrigger = f
     broadcastTurnArrived(doc.appointmentId, turnData);
 
     await sendPushToAppointment(doc, {
+      type: 'YOUR_TURN',
       title: 'आपला भेट क्रमांक आला आहे! (Your Turn Has Arrived)',
-      body: `${doc.applicantName} (${doc.appointmentId}) — आपली भेटीची वेळ (${first.estimatedStartTime}) आली आहे. कृपया सीईओ कार्यालयात यावे.`
+      body: `${doc.applicantName} (${doc.appointmentId}) — आपली भेटीची वेळ (${first.estimatedStartTime}) आली आहे. कृपया सीईओ कार्यालयात यावे.`,
+      requireInteraction: true
     });
 
     doc.lastTurnAlertSentAt = now;
