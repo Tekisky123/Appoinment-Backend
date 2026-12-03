@@ -18,8 +18,20 @@ import cronRoutes from './routes/cronRoutes.js';
 
 const app = express();
 
+// Hide framework signature
+app.disable('x-powered-by');
+
 // Trust Vercel / reverse proxy headers for accurate IP rate limiting
 app.set('trust proxy', 1);
+
+// Security response headers
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  next();
+});
 
 // Gzip/Deflate compression for fast API payloads
 app.use(compression({ threshold: 512 }));
@@ -30,10 +42,24 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
+const allowedOriginCheck = (origin, callback) => {
+  if (!origin) return callback(null, true);
+  const configured = (process.env.FRONTEND_URL || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+  const isVercelPreview = /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin);
+  if (isLocal || isVercelPreview || configured.includes(origin)) {
+    return callback(null, true);
+  }
+  return callback(null, false);
+};
+
 // Standard Middlewares
 app.use(
   cors({
-    origin: '*',
+    origin: allowedOriginCheck,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'x-cron-secret']
   })

@@ -34,3 +34,22 @@ export const requireAuth = async (req, res, next) => {
     });
   }
 };
+
+export const requirePermission = (permission) => (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({
+      success: false,
+      message: 'Authentication required.'
+    });
+  }
+
+  const perms = Array.isArray(req.user.permissions) ? req.user.permissions : [];
+  if (req.user.role === 'CEO / Super Admin' || perms.includes(permission)) {
+    return next();
+  }
+
+  return res.status(403).json({
+    success: false,
+    message: 'Insufficient permissions for this operation.'
+  });
+};

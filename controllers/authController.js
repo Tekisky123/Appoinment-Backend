@@ -21,7 +21,7 @@ export const loginAdmin = async (req, res) => {
     if (!user) {
       return res.status(401).json({
         success: false,
-        message: 'Invalid credentials or user not authorized.'
+        message: 'Invalid email or password.'
       });
     }
 
@@ -36,7 +36,7 @@ export const loginAdmin = async (req, res) => {
     if (!isMatch) {
       return res.status(401).json({
         success: false,
-        message: 'Invalid password. Please check and try again.'
+        message: 'Invalid email or password.'
       });
     }
 
